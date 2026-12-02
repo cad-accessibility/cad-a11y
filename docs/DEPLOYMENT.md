@@ -59,11 +59,13 @@ The credential chain:
    GitHub encrypts it at rest. It is only injected into GitHub Actions runner environments and is never
    printed in logs.
 
-3. **Workflow uses the token at runtime**: when `mirror-to-gitlab.yml` runs, it pushes via HTTPS:
+3. **Workflow uses the token at runtime**: when `mirror-to-gitlab.yml` runs, it reads the token from the
+   step's environment and pushes via HTTPS to this URL, without saving it as a git remote:
    ```
    https://oauth2:<GITLAB_HTTPS_TOKEN>@gitlab.cs.washington.edu/make4all/cad-a11y.git
    ```
-   The runner is ephemeral; all credentials are gone when the job finishes.
+   The checkout doesn't keep GitHub's token, and the runner is ephemeral: all credentials are gone when the
+   job finishes.
 
 This is a **service-account credential** not tied to any individual person's GitLab account.
 Individual maintainers use their own personal SSH keys for manual deployments (see below).
@@ -174,12 +176,8 @@ While the mirror is broken, maintainers can deploy manually using their own GitL
 
 ## Rotating the mirror credentials
 
-Run `bash scripts/replace-deploy-key.sh`. It needs a GitLab account with the Maintainer role on the project and
-its SSH key, the `gh` CLI signed in with write access to this repository, and `curl`, `jq` and `ssh`. It asks
-before changing anything. The new token has the Maintainer role, which has to meet the pipeline-variable minimum
-described above. Then re-run "Mirror to GitLab" from the Actions tab.
-
-Check the current token's expiry date under `Settings > Access Tokens` in GitLab.
+The rotation procedure and its script are in the maintainer runbook on the GitLab project's wiki, which only
+project members can read. Afterwards, re-run "Mirror to GitLab" from the Actions tab.
 
 ## GitLab CI configuration reference
 
