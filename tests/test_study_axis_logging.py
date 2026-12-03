@@ -195,7 +195,6 @@ def test_the_csv_says_whether_shift_was_held(client):
     assert shifts == [True, False, None], "a key recorded before key_shift existed must read blank"
 
 
-
 def _rename_back_to_cut(db_path):
     """Give the slice columns the names they had before the slice wording."""
     conn = sqlite3.connect(str(db_path))
@@ -241,3 +240,45 @@ def test_a_closed_study_never_renamed_still_exports_its_slice_values(client, stu
     assert renders, "nothing exported"
     for row in renders:
         assert {k: row[k] for k in AXIS_COLUMNS} == XYZ_CUT
+
+
+def _add_cut_columns_beside_the_slice_ones(db_path):
+    """A database with both names: the values under cut_*, the slice_* ones blank."""
+    conn = sqlite3.connect(str(db_path))
+    for new, old in store_module.LEGACY_AXIS_RENDER_COLUMNS.items():
+        kind = dict(store_module.AXIS_RENDER_COLUMNS)[new]
+        conn.execute(f"ALTER TABLE study_renders ADD COLUMN {old} {kind}")
+        conn.execute(f"UPDATE study_renders SET {old} = {new}, {new} = NULL")
+    conn.commit()
+    conn.close()
+
+
+def test_a_database_with_both_names_exports_the_old_values(client, study_env):
+    """Read-only, it is never migrated, so the export falls back to cut_* where
+    slice_* is blank."""
+    session_id = _start(client)
+    _record_xyz_render(session_id)
+    _end(client, session_id)
+    store._local.__dict__.clear()
+    _add_cut_columns_beside_the_slice_ones(store.db_path)
+
+    closed = StudyStore(store.db_path, study_env / "logs", read_only=True)
+    try:
+        renders = [r for r in closed.export_long_rows(session_id) if r["event_type"] == "render"]
+    finally:
+        closed._local.__dict__.clear()
+    assert renders, "nothing exported"
+    for row in renders:
+        assert {k: row[k] for k in AXIS_COLUMNS} == XYZ_CUT
+
+
+def test_a_database_with_both_names_gets_the_old_values_copied_in(client):
+    session_id = _start(client)
+    _record_xyz_render(session_id)
+    store._local.__dict__.clear()
+    _add_cut_columns_beside_the_slice_ones(store.db_path)
+
+    store.init_db()
+
+    (row,) = _rows()
+    assert {k: row[k] for k in AXIS_COLUMNS} == XYZ_CUT

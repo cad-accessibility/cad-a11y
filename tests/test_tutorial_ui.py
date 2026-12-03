@@ -854,7 +854,6 @@ class TestThirdReview:
         assert "axis_mode: 'turn', depth: 50" in _function(_js(), "function useStoredAnswer(")
 
 
-
 def test_the_viewer_keeps_the_slice_position_hook_the_lessons_call():
     """The slice landmarks put the slice in place through window.setCutPosition
     (#245). Only a page run finds it missing, and a dead-code sweep once removed

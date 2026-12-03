@@ -94,7 +94,7 @@ from flask import (
 
 from . import export, protocol, registry, tokens
 from .registry import StudyRuntime
-from .store import idle_timeout_seconds, now
+from .store import LEGACY_AXIS_RENDER_COLUMNS, idle_timeout_seconds, now
 from .version import app_version
 
 logger = logging.getLogger(__name__)
@@ -731,10 +731,8 @@ def _axis_fields(params: dict[str, Any]) -> dict[str, Any]:
     its values are the ones the viewer can actually send."""
 
     # A viewer page loaded before the rename still sends the cut_* names.
-    legacy = {"slice_axis": "cut_axis", "slice_side": "cut_side", "slice_percent": "cut_percent"}
-
     def raw(key: str) -> Any:
-        return params.get(key, params.get(legacy.get(key, key)))
+        return params.get(key, params.get(LEGACY_AXIS_RENDER_COLUMNS.get(key, key)))
 
     def pick(key: str, allowed: set[str]) -> str | None:
         value = raw(key)

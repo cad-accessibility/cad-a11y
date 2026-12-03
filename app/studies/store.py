@@ -198,9 +198,9 @@ CREATE TABLE IF NOT EXISTS study_renders (
     -- sliced along, the side it was seen from, and how far along the object from its
     -- lowest coordinate. Blank for renders recorded before these existed.
     axis_mode        TEXT,
-    slice_axis         TEXT,
-    slice_side         TEXT,
-    slice_percent      REAL
+    slice_axis       TEXT,
+    slice_side       TEXT,
+    slice_percent    REAL
 );
 CREATE INDEX IF NOT EXISTS idx_study_renders_session ON study_renders(study_session_id, seq);
 
@@ -227,12 +227,15 @@ LEGACY_AXIS_RENDER_COLUMNS = {"slice_axis": "cut_axis", "slice_side": "cut_side"
 
 
 def _axis_render_value(row: sqlite3.Row, columns: set[str], name: str) -> Any:
-    """`name` from a study_renders row, under its old cut_* name in a database
-    that was never migrated, and None when it has neither."""
-    if name in columns:
-        return row[name]
+    """`name` from a study_renders row. Falls back to its old cut_* name when the
+    new column is missing, as in a closed study that was never migrated, or
+    blank on this row, as in a database that has both. None when neither holds
+    a value."""
+    value = row[name] if name in columns else None
     legacy = LEGACY_AXIS_RENDER_COLUMNS.get(name)
-    return row[legacy] if legacy in columns else None
+    if value is None and legacy in columns:
+        value = row[legacy]
+    return value
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
@@ -338,12 +341,22 @@ def _migrate(conn: sqlite3.Connection) -> None:
     # --- study_renders: the axis mode and the slice (#185) ----------------------
     render_columns = {row["name"] for row in conn.execute("PRAGMA table_info(study_renders)")}
     # These were first called cut_axis, cut_side and cut_percent. Renaming keeps
-    # the values already recorded under the old names.
+    # the values already recorded under the old names. A database that somehow
+    # has both gets the old values copied into the new column wherever it is
+    # blank, so no row loses them; the old column stays, unread except as that
+    # fallback in _axis_render_value.
     for new_name, old_name in LEGACY_AXIS_RENDER_COLUMNS.items():
-        if old_name in render_columns and new_name not in render_columns:
+        if old_name not in render_columns:
+            continue
+        if new_name not in render_columns:
             conn.execute(f"ALTER TABLE study_renders RENAME COLUMN {old_name} TO {new_name}")
             render_columns.discard(old_name)
             render_columns.add(new_name)
+        else:
+            conn.execute(
+                f"UPDATE study_renders SET {new_name} = {old_name} "
+                f"WHERE {new_name} IS NULL AND {old_name} IS NOT NULL"
+            )
     for name, kind in AXIS_RENDER_COLUMNS:
         if render_columns and name not in render_columns:
             conn.execute(f"ALTER TABLE study_renders ADD COLUMN {name} {kind}")
