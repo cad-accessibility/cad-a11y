@@ -14,6 +14,12 @@ import threading
 import time
 import os
 from OCC.Core.STEPControl import STEPControl_Reader
+# meshlib before trimesh, which src.converter.plane_intersection_utils needs
+# anyway. With trimesh loaded first, a process that imports this file aborts
+# (SIGABRT) as it exits on macOS, after everything else has run: the dev server
+# on every stop, and the demo-station test's subprocess. Linux exits cleanly
+# either way.
+import meshlib.mrmeshpy  # noqa: F401
 import trimesh as tm
 from trimesh.exchange.stl import load_stl
 from trimesh import Trimesh
@@ -216,11 +222,11 @@ class RenderResult:
     in the request; nothing about an individual window is kept here, or on the
     renderer, which is shared by every window looking at the same model.
 
-    Of these fields, `camera_center`, `object_out_of_frame` and
-    `pan_guidance_directions` travel back to the client: a pan resolves to a
-    new centre and the window sends it again next time, which is what keeps
-    panning inside the window that did it, and the out-of-frame guidance
-    is per-window for the same reason the centre is — the renderer is
+    Of these fields, `camera_center`, `object_out_of_frame`,
+    `pan_guidance_directions` and `origin_display` travel back to the client: a
+    pan resolves to a new centre and the window sends it again next time, which
+    is what keeps panning inside the window that did it, and the out-of-frame
+    guidance is per-window for the same reason the centre is — the renderer is
     shared by every window on a model, so neither can live on it as instance
     state. The remaining fields are what the render settled on for its
     inputs and are read only on the server.
@@ -228,14 +234,19 @@ class RenderResult:
 
     __slots__ = ("image", "camera_center", "framing_bounds", "view_axis",
                  "cut_depth", "render_mode", "zoom_level", "screen_size",
-                 "object_out_of_frame", "pan_guidance_directions")
+                 "object_out_of_frame", "pan_guidance_directions", "origin_display")
 
     def __init__(self, image, *, camera_center, framing_bounds, view_axis,
                  cut_depth, render_mode, zoom_level, screen_size,
-                 object_out_of_frame, pan_guidance_directions):
+                 object_out_of_frame, pan_guidance_directions, origin_display=None):
         self.image = image
         # Echoed to the client, which stores it per view + orientation.
         self.camera_center = camera_center
+        # Echoed to the client, for "," and "." (#235 review): where the model's
+        # origin landed on this frame, as (across, up), fractions of the drawn
+        # area from its left and bottom edges, outside 0..1 when it is off the
+        # display. None when the frame has no single view to place it in.
+        self.origin_display = origin_display
         # Echoed to the client: whether the object is fully outside the
         # viewport this render settled on, and if so which direction(s) (in
         # "move object" terms) would bring it back. Up to two
@@ -280,6 +291,30 @@ def _decimate_for_display(mesh):
     return simplified if len(simplified.faces) > 0 else mesh
 
 
+# Six-dot computer braille: see _draw_axis_label.
+_AXIS_LETTER_DOTS = {"x": [1, 3, 4, 6], "y": [1, 3, 4, 5, 6], "z": [1, 3, 5, 6]}
+
+# The view label's sign: dots 346 for a plus and 36 for a minus.
+_VIEW_SIGN_DOTS = {True: [3, 4, 6], False: [3, 6]}
+
+# Label strips (Josh's alpha review). The labels used to be drawn over the
+# model, which hid what was under them and could give a wrong idea of its shape.
+# Whenever the edge letters or the view label are drawn, render() now keeps a
+# strip along each edge a label sits on and draws the model in what is left, so
+# nothing of the model is ever under a label and each label is hard against its
+# edge. A letter is one cell of computer braille, dots 1 to 6: two pins wide and
+# three tall. Its strip adds a blank column or row between it and the model.
+_STRIP_SIDE = 3        # a letter and a blank column
+_STRIP_EDGE = 4        # a letter and a blank row
+_STRIP_MIN_MODEL = 8   # with fewer pins left for the model, no labels are drawn
+# Without the edge letters the view label also says which way the axes run, 7x6.
+# It keeps only the top left corner, not a strip across the top, which cost the
+# model seven rows (Carlos, after the alpha): 7x7 with the blank row under it,
+# and a blank pin of padding round that. The model is drawn everywhere else and
+# blanked in the corner.
+_VIEW_LABEL_CORNER = 8
+
+
 class CADComparisonRenderer:
     """
     Renderer for CAD model comparisons.
@@ -305,6 +340,10 @@ class CADComparisonRenderer:
         self.after_model_path = after_model_path
         self.shapes = []
         self.bbox = None
+        # How normalising moved the model, so its origin can still be found: see
+        # _load_models and to_render_space.
+        self.model_scale = 1.0
+        self.model_offset = 0.0
         self.longest_3d_dim = 0.0
         self.view_limits = None
         self.view_default_camera_center = []
@@ -323,11 +362,14 @@ class CADComparisonRenderer:
         # of a blind horizontal line sitting there until something else happens
         # to trigger a re-render.
         self.slicegraph_ready = True
-        # Bumped from 2: the file is per model now, lives on the data volume
-        # rather than inside the image, and carries the cut polygons as well as
-        # the difference matrices. An older file is unreadable on all three
-        # counts, so it must not be mistaken for a warm start.
-        self.cache_version = 3
+        # 3: the file is per model, lives on the data volume rather than inside
+        # the image, and carries the cut polygons as well as the difference
+        # matrices.
+        # 4: the polygons are projected with the view bases rather than by hand,
+        # and front, back and bottom now cut from the reader's side, so a
+        # version-3 file holds those three views' slices in reverse order and
+        # bottom's mirrored. It must not be mistaken for a warm start.
+        self.cache_version = 4
         self.cache_path = self._precompute_cache_path()
         self._model_signature_value = None
         # The framing in force, so a turn reframes but a redraw does not.
@@ -388,6 +430,18 @@ class CADComparisonRenderer:
         after_mesh = before_mesh.copy() if same_file else self._load_one_mesh(self.after_model_path)
         shapes = [before_mesh, after_mesh]
 
+        # How normalising is about to move the model, kept so its origin can be
+        # found afterwards (XYZ mode marks it). normalize_shapes_diagonal maps
+        # every vertex v to s*v + c*(1 - s), where s is 1/diagonal and c is a
+        # single number, the mean of all six bounding-box values. Measured after
+        # decimation, like the normalised bbox below.
+        raw_bbox = plane_inter_utils.get_bbox_from_shapes(shapes)
+        pmin = np.array(raw_bbox[:3], dtype=float)
+        pmax = np.array(raw_bbox[3:], dtype=float)
+        diagonal = float(np.linalg.norm(pmax - pmin))
+        self.model_scale = 1.0 / diagonal if diagonal > 0 else 1.0
+        self.model_offset = float(np.mean([pmin, pmax]))
+
         # Normalize both shapes
         shape_before, shape_after = plane_inter_utils.normalize_shapes_diagonal(shapes)
         self.shapes = [shape_before, shape_after]
@@ -403,6 +457,28 @@ class CADComparisonRenderer:
         # Calculate view limits for all views
         self._calculate_view_limits(same_shapes=same_file)
         #self._compute_slice_graphs()
+
+    def to_render_space(self, point):
+        """Where a point given in the model's own coordinates sits in the
+        normalised space the renderer draws in: s*v + c*(1 - s), per axis."""
+        v = np.asarray(point, dtype=float)
+        return self.model_scale * v + self.model_offset * (1.0 - self.model_scale)
+
+    def origin_fraction(self):
+        """Where the model's origin lies along each axis, as a fraction of the
+        object's extent: 0 at its lowest coordinate, 1 at its highest, outside
+        that range when the origin is beyond the object. The same in the model's
+        own space and the normalised one, since normalising is a uniform scale
+        and shift. None for an axis the object has no extent along."""
+        if self.bbox is None:
+            return None
+        origin = self.to_render_space([0.0, 0.0, 0.0])
+        lo, hi = np.asarray(self.bbox[:3], dtype=float), np.asarray(self.bbox[3:], dtype=float)
+        fractions = []
+        for axis in range(3):
+            extent = hi[axis] - lo[axis]
+            fractions.append(float((origin[axis] - lo[axis]) / extent) if extent > 0 else None)
+        return fractions
 
     def _limits_for_orientation(self, orientation_basis, view_index, view_key):
         """The window to draw, for this view at this orientation.
@@ -479,13 +555,17 @@ class CADComparisonRenderer:
         """Draw a small filled-triangle arrow at the edge of the frame, tip
         pointing the way to pan to bring the object back into view.
 
-        Sighted-preview only — a blind/low-vision user gets this from the
-        announcement built from pan_guidance_directions in the server
-        response, not from the image. Called once per direction when the
-        object is out on both axes, so two arrows (e.g. one at the top edge,
-        one at the right edge) rather than a single diagonal one: the
-        controls are strictly up/down/left/right, so a diagonal arrow would
-        point somewhere no single keypress reaches.
+        The announcement built from pan_guidance_directions in the server
+        response says this in words, but the arrow is on the pins too: its red
+        is darker than the raised-ink threshold. So it gets a blank pin all
+        round it, as the origin mark does, and never merges with what is next
+        to it. In Side by side the left panel always shows the whole model, and
+        an arrow at the left edge used to land on its outline. A stopgap until
+        the mark itself is redesigned (#282). Called once per
+        direction when the object is out on both axes, so two arrows (e.g. one
+        at the top edge, one at the right edge) rather than a single diagonal
+        one: the controls are strictly up/down/left/right, so a diagonal arrow
+        would point somewhere no single keypress reaches.
         """
         draw_w, draw_h = render_screen_size[0], render_screen_size[1]
         if draw_w < 4 or draw_h < 4:
@@ -500,6 +580,19 @@ class CADComparisonRenderer:
             img_array[y0:y1, x0:x1, 0:3] = color
             if has_alpha:
                 img_array[y0:y1, x0:x1, 3] = 255
+
+        # The arrow's own box, then one blank pin round it, kept inside the frame.
+        if direction in ("right", "left"):
+            tip_x = (draw_w - 1 - margin) if direction == "right" else margin
+            box_x = (tip_x - size + 1, tip_x) if direction == "right" else (tip_x, tip_x + size - 1)
+            box_y = (mid_y - (size - 1), mid_y + (size - 1))
+        else:
+            tip_y = margin if direction == "up" else (draw_h - 1 - margin)
+            box_x = (mid_x - (size - 1), mid_x + (size - 1))
+            box_y = (tip_y, tip_y + size - 1) if direction == "up" else (tip_y - size + 1, tip_y)
+        clear_x0, clear_y0 = max(0, box_x[0] - 1), max(0, box_y[0] - 1)
+        clear_x1, clear_y1 = min(draw_w - 1, box_x[1] + 1), min(draw_h - 1, box_y[1] + 1)
+        self._clear_box(img_array, clear_x0, clear_y0, clear_x1 - clear_x0 + 1, clear_y1 - clear_y0 + 1)
 
         if direction in ("right", "left"):
             tip_x = (draw_w - 1 - margin) if direction == "right" else margin
@@ -589,23 +682,9 @@ class CADComparisonRenderer:
                 #shape = deepcopy(self.shapes[0])
                 cut_depth = cut_percent/100.0
                 cut_faces = get_cut_faces(shape, view_key, cut_depth, self.bbox)
-                coords = shape.vertices[:,[0,1]]
-                if view_key == "top":
-                    coords = cut_faces.vertices[:,[0,1]]
-                if view_key == "front":
-                    coords = cut_faces.vertices[:,[0,2]]
-                if view_key == "left":
-                    coords = cut_faces.vertices[:,[1,2]]
-                if view_key == "bottom":
-                    coords = cut_faces.vertices[:,[0,1]]
-                    coords[:,0] *= -1
-                    coords[:,1] *= -1
-                if view_key == "back":
-                    coords = cut_faces.vertices[:,[0,2]]
-                    coords[:,0] *= -1
-                if view_key == "right":
-                    coords = cut_faces.vertices[:,[1,2]]
-                    coords[:,0] *= -1
+                # The same projection the render uses, so the slice graph's
+                # zoom window (render limits) and these polygons share axes.
+                coords = project_vertices(cut_faces.vertices, view_key)
                 triangles = [
                     Polygon(coords[face])
                     for face in cut_faces.faces
@@ -861,12 +940,31 @@ class CADComparisonRenderer:
         return profile
 
     def compute_fit_view(self, params, *, screen_size=None):
-        """Compute a zoom and camera center that fits the current slice on the tactile display."""
+        """Compute a zoom and camera center that fits the current slice on the tactile display.
+
+        Measured the way render() draws, on both counts that used to differ (#173):
+
+        * The cut and the projection follow the orientation the viewer sent. They
+          used to take the named view alone, so once the model had been turned
+          this fitted a slice through some other axis and centred on where that
+          slice would have been.
+        * The zoom is relative to render()'s own zoom-0 window, the longest 3D
+          dimension fitted to the display. It was relative to the named view's
+          projected extent instead, so the zoom handed back framed a window of a
+          different size from the slice whenever the two differed, which for
+          most models is always.
+        """
         view_name = self._map_view_name(params.get("view", "Top"))
         depth_percent = float(params.get("depth", 0))
         shape_choice = str(params.get("shape", "after")).lower()
         shape_index = 0 if shape_choice == "before" else 1
         view_index = self._get_view_index(view_name)
+        orientation = params.get("orientation")
+
+        def view_limits():
+            # The extent this view at this orientation frames at zoom 0: where
+            # render() starts before any pan. Only the fallbacks need it.
+            return self._limits_for_orientation(orientation, view_index, view_name)
 
         # Match render(): it passes 1.0 - depth_percent / 100.0 into get_single_view().
         cut_depth = 1.0 - (depth_percent / 100.0)
@@ -877,18 +975,19 @@ class CADComparisonRenderer:
             view_name,
             cut_depth,
             self.bbox,
+            orientation_basis=orientation,
         )
 
         if slice_faces is None or len(slice_faces.faces) == 0:
             # Fallback: do not invent a weird camera if there is no slice to fit.
             return {
                 "zoom": float(params.get("zoom", 0.0)),
-                "camera_center": self.view_default_camera_center[view_index].tolist(),
+                "camera_center": self._default_camera_center(view_limits()),
             }
 
         used_vertex_ids = np.unique(slice_faces.faces.reshape(-1))
         slice_vertices = slice_faces.vertices[used_vertex_ids]
-        coords = project_vertices(slice_vertices, view_name)
+        coords = project_vertices(slice_vertices, view_name, orientation_basis=orientation)
         min_x = float(np.min(coords[:,0]))
         max_x = float(np.max(coords[:,0]))
         min_y = float(np.min(coords[:,1]))
@@ -904,18 +1003,26 @@ class CADComparisonRenderer:
             # Fallback: if empty slice
             return {
                 "zoom": float(params.get("zoom", 0.0)),
-                "camera_center": self.view_default_camera_center[view_index].tolist(),
+                "camera_center": self._default_camera_center(view_limits()),
             }
         slice_aspect = slice_width / slice_height
-        
+
         screen_size = list(screen_size) if screen_size else list(self.screen_size)
+        # Fitted into the area render() leaves the model inside any label strips.
+        strips = self._label_strips(params, screen_size)
+        if strips is not None:
+            screen_size = list(strips["inner"])
         render_screen_size = [screen_size[0], screen_size[1]]
         if bool(params.get("compose_scrollbar", False)):
             render_screen_size = [
                 max(1, screen_size[0] - 2),
                 max(1, screen_size[1] - 2),
             ]
-        device_aspect = render_screen_size[0] / render_screen_size[1]
+
+        screen_w_for_ratio = render_screen_size[0]
+        if str(params.get("mode", "single")).lower() == "side-by-side":
+            screen_w_for_ratio = 0.5 * render_screen_size[0]
+        device_aspect = screen_w_for_ratio / render_screen_size[1]
 
         margin = 1.0
 
@@ -926,18 +1033,22 @@ class CADComparisonRenderer:
             fitted_height = slice_height * margin
             fitted_width = fitted_height * device_aspect
 
-        horizontal_dist = self.view_limits[view_index][0][1] - self.view_limits[view_index][0][0]
-        vertical_dist = self.view_limits[view_index][1][1] - self.view_limits[view_index][1][0]
+        # render()'s zoom-0 window, computed the same way it computes it.
+        screen_min_dim = min(screen_w_for_ratio, render_screen_size[1])
+        if screen_min_dim > 0 and self.longest_3d_dim > 0:
+            horizontal_dist = self.longest_3d_dim * screen_w_for_ratio / screen_min_dim
+            vertical_dist = self.longest_3d_dim * render_screen_size[1] / screen_min_dim
+        else:
+            limits = view_limits()
+            horizontal_dist = abs(limits[0][1] - limits[0][0])
+            vertical_dist = abs(limits[1][1] - limits[1][0])
 
-        screen_w_for_ratio = render_screen_size[0]
-        if str(params.get("mode", "single")).lower() == "side-by-side":
-            screen_w_for_ratio = 0.5 * render_screen_size[0]
-
+        # Only the size of this window matters below, not where it is centred.
         base_x_lim, base_y_lim = compute_imposed_zoom_limits(
             horizontal_dist,
             vertical_dist,
-            self.view_default_camera_center[view_index][0],
-            self.view_default_camera_center[view_index][1],
+            0.0,
+            0.0,
             0.0,
             screen_w_for_ratio,
             render_screen_size[1],
@@ -969,30 +1080,22 @@ class CADComparisonRenderer:
 
     
     def _map_view_name(self, view_name):
-        """Map view name from JSON format to internal format."""
-        view_mapping = {
-            "top": "top",
-            "front": "front",
-            "left": "left",
-            "right": "right",
-            "back": "back",
-            "bottom": "bottom",
-        }
-        view_mapping = {
-            "top": "z+",
-            "front": "y-",
-            "left": "x-",
-            "right": "x+",
-            "back": "y+",
-            "bottom": "z-",
-        }
+        """Map the viewer's wire token to the renderer's view key.
+
+        The tokens are kept as they were so logged sessions and the study's
+        defaults still mean the same view, but the x pair is historical: x- is
+        the view from +X (OpenSCAD's Right) and x+ the view from -X (its Left).
+        The keys name the views they are, so "right" here really is the right
+        view. It used to map x- to "left", which read correctly only because
+        the basis stored under "left" was itself the right view.
+        """
         view_mapping = {
             "z+": "top",
-            "y-": "front",
-            "x-": "left",
-            "x+": "right",
-            "y+": "back",
             "z-": "bottom",
+            "y-": "front",
+            "y+": "back",
+            "x-": "right",
+            "x+": "left",
         }
         return view_mapping.get(view_name.lower(), "top")
     
@@ -1043,27 +1146,28 @@ class CADComparisonRenderer:
                 if img_array.shape[2] > 3:
                     img_array[py, px, 3] = 255
 
-    def _draw_braille_text(self, img_array, text, x, y):
-        """Draw a short braille string using 2x4 cells with 1px spacing."""
-        # Grade-1 letter mappings plus simple symbol approximations for axis tokens.
-        char_to_dots = {
-            "x": [1, 3, 4, 6],
-            "y": [1, 3, 4, 5, 6],
-            "z": [1, 3, 5, 6],
-            "+": [3, 4, 6],
-            "-": [3, 6],
-            " ": [],
-        }
-        cursor_x = x
-        cell_advance = 3  # 2px cell width + 1px spacing
-        for ch in text.lower():
-            dots = char_to_dots.get(ch, [])
-            if len(dots) > 0:
-                self._draw_braille_cell(img_array, cursor_x, y, dots)
-            cursor_x += cell_advance
+    def _draw_axis_label(self, img_array, axis_letter, x, y):
+        """Draw an axis label, one braille cell, with its top-left at (x, y):
+        2 pixels wide and 4 tall."""
+        dots = _AXIS_LETTER_DOTS.get(str(axis_letter or "").lower()[:1])
+        if dots is None:
+            return
+        self._draw_braille_cell(img_array, x, y, dots)
+
+    @staticmethod
+    def _clear_box(img_array, x0, y0, box_w, box_h):
+        """Lower every pin in a box, so a mark drawn in it reads against blank."""
+        h, w = img_array.shape[0], img_array.shape[1]
+        x0, y0 = max(0, x0), max(0, y0)
+        x1, y1 = min(w, x0 + box_w), min(h, y0 + box_h)
+        if x1 <= x0 or y1 <= y0:
+            return
+        img_array[y0:y1, x0:x1, 0:3] = 255
+        if img_array.shape[2] > 3:
+            img_array[y0:y1, x0:x1, 3] = 255
 
     def _overlay_side_by_side_view_labels(self, img_array, left_axis, right_axis):
-        """Overlay compact braille axis markers at the top of each side-by-side panel."""
+        """Label each side-by-side panel with the axis coming out of it."""
         if img_array is None or len(img_array.shape) != 3:
             return
         h, w = img_array.shape[0], img_array.shape[1]
@@ -1074,46 +1178,262 @@ class CADComparisonRenderer:
         y = 1
         left_x = 1
         right_x = legend_width + 1
-        self._draw_braille_text(img_array, left_axis, left_x, y)
-        self._draw_braille_text(img_array, right_axis, right_x, y)
+        self._draw_axis_label(img_array, left_axis, left_x, y)
+        self._draw_axis_label(img_array, right_axis, right_x, y)
 
-    def _overlay_view_info_box(self, img_array, axis_text):
-        """Overlay a compact 7x5 top-left info box with axis text (e.g., x+)."""
-        if img_array is None or len(img_array.shape) != 3:
+    def _overlay_view_info_box(self, img_array, right_axis, up_axis, toward_reader,
+                               drawable_size, show_axes=True):
+        """The view info box, now the view label (#267): the axis you are looking down
+        and the side you look from, as a braille letter and sign, in the top left
+        corner of the frame, inside the top strip or the corner that _label_strips
+        keeps for it. With the edge letters drawn (show_axes False), which say which way the
+        display's axes run, it is just the letter and sign, hard against the
+        corner (Josh's alpha review).
+
+        Without them it also says which way the axes run: a 6x5 box (the letter, a
+        gap, the sign, and a blank pin round them) with one extra column and one
+        extra row outside it, 7x6 in all, from the corner. The column goes on the
+        side the display's horizontal axis increases toward and holds one, two or
+        three pins for X, Y or Z; the row goes on the side the vertical axis
+        increases toward and says the same of that axis. Both start next to the
+        corner they share, which stays blank."""
+        w, h = int(drawable_size[0]), int(drawable_size[1])
+
+        def signed(vec):
+            index = int(np.argmax(np.abs(vec)))
+            return index, float(np.sign(vec[index]))
+
+        look_index, look_sign = signed(toward_reader)
+        if not show_axes:
+            if w >= 5 and h >= 3:
+                self._draw_braille_cell(img_array, 0, 0, _AXIS_LETTER_DOTS["xyz"[look_index]])
+                self._draw_braille_cell(img_array, 3, 0, _VIEW_SIGN_DOTS[look_sign > 0])
             return
+        label_w, label_h = 7, 6
+        if w < label_w or h < label_h:
+            return
+        across_index, across_sign = signed(right_axis)
+        vertical_index, vertical_sign = signed(up_axis)
+
+        column_right = across_sign > 0
+        row_above = vertical_sign > 0
+        x0 = y0 = 0
+        self._clear_box(img_array, x0, y0, label_w, label_h)
+
+        # The 6x5 box sits inside the footprint, away from the extra column and
+        # row; its blank pin on the column's side stays between the two.
+        box_x = x0 if column_right else x0 + 1
+        box_y = y0 + 1 if row_above else y0
+        letter_x = box_x if column_right else box_x + 1
+        sign_x = letter_x + 3
+        cell_y = box_y + 1
+        self._draw_braille_cell(img_array, letter_x, cell_y, _AXIS_LETTER_DOTS["xyz"[look_index]])
+        self._draw_braille_cell(img_array, sign_x, cell_y, _VIEW_SIGN_DOTS[look_sign > 0])
+
+        def mark(px, py):
+            if 0 <= px < w and 0 <= py < h:
+                img_array[py, px, 0:3] = 0
+                if img_array.shape[2] > 3:
+                    img_array[py, px, 3] = 255
+
+        # The column describes the horizontal axis and the row the vertical one,
+        # one pin more for each of X, Y, Z, counted from the shared corner.
+        column_x = x0 + label_w - 1 if column_right else x0
+        row_y = y0 if row_above else y0 + label_h - 1
+        for step in range(across_index + 1):
+            mark(column_x, row_y + 1 + step if row_above else row_y - 1 - step)
+        for step in range(vertical_index + 1):
+            mark(column_x - 1 - step if column_right else column_x + 1 + step, row_y)
+
+    def _overlay_axis_letters(self, img_array, right_axis, up_axis, strips):
+        """The edge letters: each display axis labelled at the edge it increases
+        toward, hard against that edge in the strip _label_strips keeps for it,
+        level with the middle of the model's area. With Top, Front and Right that
+        is the right edge and the top edge, where a reader expects X and Y on a
+        flat board; seen from the other side a letter moves to the opposite edge,
+        so where it sits shows the direction without a sign. Projecting targets
+        onto the edges helped blind users with layout (Kane et al., Access
+        Overlays)."""
         h, w = img_array.shape[0], img_array.shape[1]
-        if h < 5 or w < 7:
+        inner_w, inner_h = strips["inner"]
+
+        def signed(vec):
+            index = int(np.argmax(np.abs(vec)))
+            return "xyz"[index], float(np.sign(vec[index]))
+
+        across, across_sign = signed(right_axis)
+        x = w - 2 if across_sign > 0 else 0
+        y = strips["top"] + max(0, (inner_h - 3) // 2)
+        self._draw_axis_label(img_array, across, x, y)
+
+        vertical, vertical_sign = signed(up_axis)
+        x = strips["left"] + max(0, (inner_w - 2) // 2)
+        y = 0 if vertical_sign > 0 else h - 3
+        self._draw_axis_label(img_array, vertical, x, y)
+
+    def _label_strips(self, params, screen_size):
+        """The strips a render keeps for its labels (Josh's alpha review), in pins
+        along each edge, with the area left for the model and the view's axes; or
+        None when it draws no label. render(), compute_fit_view() and the
+        tutorial's framing (app/tutorial.py) all size the model by this, so they
+        agree on where it is.
+
+        A side strip for the letter of the axis that increases toward that side,
+        a top or bottom strip for the up letter, and with the letters, the top
+        strip for the view label, in its top left corner. Without them the label
+        keeps only that corner, `corner` pins square, and the model has the rest
+        of the frame. Side by side draws no labels, and nor does a frame too small
+        to leave the model room."""
+        if str(params.get("mode", "single")).lower() == "side-by-side":
+            return None
+        letters = bool(params.get("show_axis_letters", False))
+        label = bool(params.get("show_view_info_box", False))
+        if not (letters or label):
+            return None
+        w, h = int(screen_size[0]), int(screen_size[1])
+        view_name = self._map_view_name(params.get("view", "Top"))
+        right_axis, up_axis, toward_reader = _get_view_basis(
+            view_name, orientation_basis=params.get("orientation"))
+        across_right = float(right_axis[int(np.argmax(np.abs(right_axis)))]) > 0
+        up_top = float(up_axis[int(np.argmax(np.abs(up_axis)))]) > 0
+        strips = {"left": 0, "top": 0, "right": 0, "bottom": 0}
+        if letters:
+            strips["right" if across_right else "left"] = _STRIP_SIDE
+            strips["top" if up_top else "bottom"] = _STRIP_EDGE
+        if label and letters:
+            strips["top"] = max(strips["top"], _STRIP_EDGE)
+        corner = _VIEW_LABEL_CORNER if label and not letters else 0
+        inner = [w - strips["left"] - strips["right"], h - strips["top"] - strips["bottom"]]
+        if min(inner) < corner + _STRIP_MIN_MODEL:
+            return None
+        return {**strips, "inner": inner, "letters": letters, "label": label, "corner": corner,
+                "axes": (right_axis, up_axis, toward_reader)}
+
+    def _render_in_label_strips(self, params, screen_size, strips):
+        """render() with the labels in strips of their own: the model, with its
+        scrollbars, slice graph, cursor and origin marker, is rendered into the
+        area inside the strips and set into the full frame, and the labels are
+        drawn in the strips. Where the origin lands is given back as a fraction of
+        the whole display, which is what "," reads out."""
+        w, h = int(screen_size[0]), int(screen_size[1])
+        inner_w, inner_h = strips["inner"]
+        inner = self.render({**params, "show_axis_letters": False, "show_view_info_box": False},
+                            screen_size=[inner_w, inner_h])
+        image = inner.image
+        full = np.full((h, w) + image.shape[2:], 255, dtype=image.dtype)
+        left, top = strips["left"], strips["top"]
+        rows, cols = min(image.shape[0], h - top), min(image.shape[1], w - left)
+        full[top:top + rows, left:left + cols] = image[:rows, :cols]
+        if strips["corner"]:
+            self._clear_box(full, 0, 0, strips["corner"], strips["corner"])
+        right_axis, up_axis, toward_reader = strips["axes"]
+        if strips["letters"]:
+            self._overlay_axis_letters(full, right_axis, up_axis, strips)
+        if strips["label"]:
+            self._overlay_view_info_box(full, right_axis, up_axis, toward_reader, (w, h),
+                                        show_axes=not strips["letters"])
+        origin = inner.origin_display
+        if origin is not None:
+            origin = ((left + float(origin[0]) * inner_w) / w,
+                      (strips["bottom"] + float(origin[1]) * inner_h) / h)
+        return RenderResult(
+            full,
+            camera_center=inner.camera_center,
+            framing_bounds=inner.framing_bounds,
+            view_axis=inner.view_axis,
+            cut_depth=inner.cut_depth,
+            render_mode=inner.render_mode,
+            zoom_level=inner.zoom_level,
+            screen_size=[w, h],
+            object_out_of_frame=inner.object_out_of_frame,
+            pan_guidance_directions=inner.pan_guidance_directions,
+            origin_display=origin,
+        )
+
+    def origin_display_fraction(self, right_axis, up_axis, limits):
+        """Where the model's origin lands on the display, as (across, up): the
+        fraction of the drawn width from the left edge and of its height from the
+        bottom edge. Between 0 and 1 on the display, and outside that range when
+        the origin is off it, which is what lets "," say how far off. None when
+        the window has no width or height, or there is no model to place: the
+        framing tests build a renderer without one."""
+        if not hasattr(self, "model_scale"):
+            return None
+        origin = self.to_render_space([0.0, 0.0, 0.0])
+        x = float(np.dot(origin, right_axis))
+        y = float(np.dot(origin, up_axis))
+        (x_lo, x_hi), (y_lo, y_hi) = limits
+        if x_hi == x_lo or y_hi == y_lo:
+            return None
+        return (x - x_lo) / (x_hi - x_lo), (y - y_lo) / (y_hi - y_lo)
+
+    def origin_on_display(self, right_axis, up_axis, limits, drawable_size):
+        """Where the model's origin lands on the display, as (column, row), or
+        None when it is off it. The origin is (0, 0, 0) in the model's own
+        coordinates, which normalising moved: to_render_space puts it back."""
+        origin = self.to_render_space([0.0, 0.0, 0.0])
+        x = float(np.dot(origin, right_axis))
+        y = float(np.dot(origin, up_axis))
+        (x_lo, x_hi), (y_lo, y_hi) = limits
+        w, h = int(drawable_size[0]), int(drawable_size[1])
+        if x_hi == x_lo or y_hi == y_lo:
+            return None
+        col = int(np.floor((x - x_lo) / (x_hi - x_lo) * w))
+        row = int(np.floor((y_hi - y) / (y_hi - y_lo) * h))
+        if not (1 <= col < w - 1 and 1 <= row < h - 1):
+            return None
+        return col, row
+
+    @staticmethod
+    def _raise_pin(img_array, col, row, drawable_size):
+        """Raise one pin, if it lies on the drawable area: the scrollbar and the
+        slice graph lie beyond it."""
+        w, h = int(drawable_size[0]), int(drawable_size[1])
+        if 0 <= col < w and 0 <= row < h:
+            img_array[row, col, 0:3] = 0
+            if img_array.shape[2] > 3:
+                img_array[row, col, 3] = 255
+
+    def _overlay_origin_marker(self, img_array, right_axis, up_axis, limits, drawable_size):
+        """Where the origin is, drawn so it can be found (#266).
+
+        On the display: a plus, +, of five pins, on a blank 5x5 patch so it
+        cannot merge with the cut around it. Off it past one side: a T whose bar
+        of three pins runs along that edge, one pin in, with its stem, one pin,
+        reaching the edge the origin lies beyond, level with the origin. Off it past two sides at once:
+        a square of four pins in that corner."""
+        fraction = self.origin_display_fraction(right_axis, up_axis, limits)
+        if fraction is None:
             return
+        w, h = int(drawable_size[0]), int(drawable_size[1])
+        col = int(np.floor(fraction[0] * w))
+        row = int(np.floor((1.0 - fraction[1]) * h))
+        beyond_x = -1 if col < 1 else (1 if col > w - 2 else 0)
+        beyond_y = -1 if row < 1 else (1 if row > h - 2 else 0)
+        if beyond_x == 0 and beyond_y == 0:
+            self._clear_box(img_array, col - 2, row - 2, 5, 5)
+            pins = [(col, row), (col - 1, row), (col + 1, row), (col, row - 1), (col, row + 1)]
+        elif beyond_x and beyond_y:
+            x0 = 0 if beyond_x < 0 else w - 2
+            y0 = 0 if beyond_y < 0 else h - 2
+            self._clear_box(img_array, x0 - 1, y0 - 1, 4, 4)
+            pins = [(x0 + dx, y0 + dy) for dx in (0, 1) for dy in (0, 1)]
+        elif beyond_x:
+            # Level with the origin, kept clear of the corners.
+            centre = min(max(row, 1), h - 2)
+            bar_x = 1 if beyond_x < 0 else w - 2
+            stem_x = 0 if beyond_x < 0 else w - 1
+            self._clear_box(img_array, 0 if beyond_x < 0 else w - 3, centre - 2, 3, 5)
+            pins = [(bar_x, centre + d) for d in range(-1, 2)] + [(stem_x, centre)]
+        else:
+            centre = min(max(col, 1), w - 2)
+            bar_y = 1 if beyond_y < 0 else h - 2
+            stem_y = 0 if beyond_y < 0 else h - 1
+            self._clear_box(img_array, centre - 2, 0 if beyond_y < 0 else h - 3, 5, 3)
+            pins = [(centre + d, bar_y) for d in range(-1, 2)] + [(centre, stem_y)]
+        for pin_col, pin_row in pins:
+            self._raise_pin(img_array, pin_col, pin_row, drawable_size)
 
-        axis_text = (axis_text or "x+").lower()[:2]
-        char_to_dots = {
-            "x": [1, 3, 4, 6],
-            "y": [1, 3, 4, 5, 6],
-            "z": [1, 3, 5, 6],
-            "+": [3, 4, 6],
-            "-": [3, 6],
-        }
-
-        # Fixed size requested by user.
-        box_x0 = 0
-        box_y0 = 0
-        box_w = min(w, 7)
-        box_h = min(h, 5)
-        box_x1 = box_x0 + box_w - 1
-        box_y1 = box_y0 + box_h - 1
-
-        # White background only (no outline).
-        img_array[box_y0:box_y1 + 1, box_x0:box_x1 + 1, 0:3] = 255
-        if img_array.shape[2] > 3:
-            img_array[box_y0:box_y1 + 1, box_x0:box_x1 + 1, 3] = 255
-
-        # Draw exactly two 2x4 glyphs with one blank column between them.
-        # Layout inside 7x5 box: [margin][2px][gap][2px][margin].
-        if len(axis_text) >= 1 and axis_text[0] in char_to_dots:
-            self._draw_braille_cell(img_array, box_x0 + 1, box_y0 + 1, char_to_dots[axis_text[0]])
-        if len(axis_text) >= 2 and axis_text[1] in char_to_dots:
-            self._draw_braille_cell(img_array, box_x0 + 4, box_y0 + 1, char_to_dots[axis_text[1]])
-    
     def render(self, params, *, screen_size=None):
         """
         Render a view of the CAD model comparison based on provided parameters.
@@ -1141,6 +1461,13 @@ class CADComparisonRenderer:
             result = renderer.render(params)
             img_array = result.image
         """
+        # The labels have strips of their own (Josh's alpha review): with them,
+        # the model is rendered into the area left and set into the full frame.
+        strips = self._label_strips(params, list(screen_size) if screen_size else list(self.screen_size))
+        if strips is not None:
+            return self._render_in_label_strips(
+                params, list(screen_size) if screen_size else list(self.screen_size), strips)
+
         # Extract and map parameters
         view_name = self._map_view_name(params.get("view", "Top"))
         depth_percent = params.get("depth", 0)
@@ -1609,10 +1936,23 @@ class CADComparisonRenderer:
         if comparison_mode == "side-by-side":
             self._overlay_side_by_side_view_labels(img_array, view_legend, view_cut)
 
-        show_view_info_box = bool(params.get("show_view_info_box", False))
-        if show_view_info_box and comparison_mode in ["single", "slice-graph"]:
-            axis_text = params.get("view", "top").lower()
-            self._overlay_view_info_box(img_array, axis_text)
+        # Where the model's origin is (#185, #266): in the single view only, and
+        # not over a slice graph, which owns the bottom rows; side by side has two
+        # frames and the mark would not say which. Where the origin lands is
+        # worked out for that view marked or not, since "," and "." read it out
+        # (#235 review). The edge letters and the view label are drawn by
+        # _render_in_label_strips, in strips of their own, never here.
+        show_origin_marker = bool(params.get("show_origin_marker", False))
+        origin_display = None
+        right_axis, up_axis, _ = _get_view_basis(
+            view_name, orientation_basis=params.get("orientation"))
+        marker_shown = comparison_mode == "single" and not compose_slice_graph
+        if marker_shown:
+            origin_display = self.origin_display_fraction(right_axis, up_axis, imposed_zoom_ax_limits)
+
+        if marker_shown and show_origin_marker:
+            self._overlay_origin_marker(img_array, right_axis, up_axis,
+                                        imposed_zoom_ax_limits, render_screen_size)
 
         return RenderResult(
             img_array,
@@ -1625,6 +1965,7 @@ class CADComparisonRenderer:
             screen_size=list(screen_size),
             object_out_of_frame=object_out_of_frame,
             pan_guidance_directions=list(pan_guidance_directions),
+            origin_display=origin_display,
         )
 
 # Convenience function for simple usage

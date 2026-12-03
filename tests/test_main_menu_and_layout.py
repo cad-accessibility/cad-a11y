@@ -14,6 +14,7 @@ no package.json, no JS runner, and bs4/lxml are not in requirements.txt.
 
 from __future__ import annotations
 
+import re
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -336,10 +337,12 @@ def _address_like(text: str) -> list[str]:
 
 def test_the_page_and_its_script_hold_no_address_a_crawler_could_harvest():
     """The feedback address is put together in the browser, so neither the HTML
-    nor viewer.js contains it as written. The consent dialog's example address
-    is the only one in the page."""
+    nor viewer.js contains it as written. The consent dialog's examples, at the
+    reserved example domains, are the only addresses in the page."""
     html = VIEWER_HTML.read_text(encoding="utf-8")
-    assert _address_like(html) == ["you@example.com"]
+    found = _address_like(html)
+    assert "you@example.com" in found
+    assert all(address.split("@", 1)[1].split(".")[0] == "example" for address in found), found
     assert _address_like(VIEWER_JS.read_text(encoding="utf-8")) == []
 
 
@@ -366,3 +369,214 @@ def test_report_a_bug_says_where_it_goes():
     html = VIEWER_HTML.read_text(encoding="utf-8")
     assert "<span>Report a bug on GitHub</span>" in html
     assert "<h3>Problems and feedback</h3>" in html
+
+
+# ---------------------------------------------------------------------------
+# What the viewer says before anyone connects a display (#232)
+# ---------------------------------------------------------------------------
+
+def _start_tag(element_id: str) -> str:
+    match = re.search(rf'<[a-z]+[^>]*\bid="{element_id}"[^>]*>', VIEWER_HTML.read_text(encoding="utf-8"))
+    assert match, f"#{element_id} not found"
+    return match.group(0)
+
+
+def test_the_browser_and_focus_mode_notes_come_before_the_connect_button():
+    html = VIEWER_HTML.read_text(encoding="utf-8")
+    connect = html.index('id="device-connect-btn"')
+    assert html.index('id="browser-support-note"') < connect
+    assert html.index('id="focus-mode-note"') < connect
+
+
+def test_the_browser_note_starts_hidden_and_the_focus_mode_note_does_not():
+    """Chrome and Edge can connect, so the browser note is only revealed in a
+    browser that cannot. Focus mode matters in every browser."""
+    by_id = _by_id()
+    assert by_id["browser-support-note"]["hidden"]
+    assert not by_id["focus-mode-note"]["hidden"]
+
+
+def test_connect_is_described_by_the_focus_mode_note_until_it_has_had_focus():
+    """In Jen's words (#244 review), and read with Connect only until Connect has
+    had focus once in this browser: it was long, and read on every focus in
+    every mode."""
+    assert 'aria-describedby="focus-mode-note"' in _start_tag("device-connect-btn")
+    html = VIEWER_HTML.read_text(encoding="utf-8")
+    note = html[html.index('id="focus-mode-note"'):]
+    assert " ".join(note[note.index(">") + 1:note.index("</p>")].split()) == (
+        "Use with focus mode (NVDA) or forms mode (JAWS)."
+    )
+    js = VIEWER_JS.read_text(encoding="utf-8")
+    once = re.search(r"function describeConnectWithFocusNoteOnce\(\) \{.*?\n\}", js, re.DOTALL)
+    assert once, "describeConnectWithFocusNoteOnce not found"
+    assert "window.localStorage.getItem(FOCUS_NOTE_HEARD_KEY) === '1'" in once.group(0)
+    assert "id !== 'focus-mode-note'" in once.group(0)
+    assert "addEventListener('focus'" in once.group(0) and "{ once: true }" in once.group(0)
+    assert "\ndescribeConnectWithFocusNoteOnce();" in js
+
+
+def test_the_browser_is_judged_by_the_apis_that_connect_a_display():
+    """Web HID for the Monarch and Web Bluetooth for the DotPad, rather than the
+    browser's name, so a Chromium browser that has them is not told to switch."""
+    js = VIEWER_JS.read_text(encoding="utf-8")
+    problem = re.search(r"function browserConnectProblem\(\) \{.*?\n\}", js, re.DOTALL)
+    assert problem, "browserConnectProblem not found"
+    assert "'hid' in navigator" in problem.group(0)
+    assert "'bluetooth' in navigator" in problem.group(0)
+    assert "userAgent" not in problem.group(0)
+    # Over plain http neither API exists in any browser, so the address is
+    # checked first and the note says what to do about it (#244 review).
+    secure = problem.group(0).index("if (!window.isSecureContext) {")
+    assert secure < problem.group(0).index("'hid' in navigator")
+    assert "Open it over https, or at localhost on this computer." in problem.group(0)
+    body = re.search(r"function noteWhenThisBrowserCannotConnect\(\) \{.*?\n\}", js, re.DOTALL)
+    assert body, "noteWhenThisBrowserCannotConnect not found"
+    assert "browserConnectProblem()" in body.group(0)
+    assert "aria-describedby" in body.group(0), "Connect is not described by the note"
+    assert "\nnoteWhenThisBrowserCannotConnect();" in js
+
+
+def test_a_browser_that_cannot_connect_says_so_in_a_dialog():
+    """The note by Connect was easy to miss in Firefox (Josh's alpha review). A
+    dialog says the same, once per browser before the tutorial starts, and
+    whenever Connect is pressed in that browser."""
+    by_id = _by_id()
+    assert by_id["browser-support-dialog"]["tag"] == "dialog"
+    assert by_id["browser-support-heading"]["tabindex"] == "-1"
+    assert by_id["browser-support-ok-btn"]["tag"] == "button"
+    html = VIEWER_HTML.read_text(encoding="utf-8")
+    dialog = html[html.index('id="browser-support-dialog"'):]
+    assert dialog.index('aria-labelledby="browser-support-heading"') < dialog.index(">")
+    js = VIEWER_JS.read_text(encoding="utf-8")
+    once = re.search(r"window\.showBrowserNoteOnce = function \(then\) \{.*?\n\};", js, re.DOTALL)
+    assert once, "showBrowserNoteOnce not found"
+    assert "BROWSER_NOTE_SHOWN_KEY" in once.group(0) and "openBrowserNote(then);" in once.group(0)
+    assert "if (shown || !browserConnectProblem()) {" in once.group(0)
+    opener = re.search(r"function openBrowserNote\(then\) \{.*?\n\}", js, re.DOTALL)
+    assert opener, "openBrowserNote not found"
+    assert "browserSupportDialog.addEventListener('close', () => then(), { once: true });" in opener.group(0)
+    click = js[js.index("deviceConnectBtn.addEventListener('click', () => {"):]
+    assert click.index("if (openBrowserNote()) return;") < click.index("window.connectDotpad?.();")
+    # The tutorial starts on consent settling, so the dialog comes first.
+    settle = html[html.index("function settleConsent(reason, consentGiven) {"):]
+    settle = settle[:settle.index("\n        }\n")]
+    assert "window.showBrowserNoteOnce(settled);" in settle
+
+
+VIEWER_CSS = Path(__file__).resolve().parent.parent / "static" / "css" / "viewer.css"
+
+
+def _hidden_classes() -> set[str]:
+    """Classes on elements the page ships with the hidden attribute."""
+    import re
+
+    classes: set[str] = set()
+    for tag in re.finditer(r"<[a-z]+\b[^>]*>", VIEWER_HTML.read_text(encoding="utf-8")):
+        text = tag.group(0)
+        if not re.search(r"\shidden(?=[\s>])", text):
+            continue
+        match = re.search(r'class="([^"]+)"', text)
+        if match:
+            classes.update(match.group(1).split())
+    return classes
+
+
+def test_no_class_rule_shows_an_element_the_page_hides():
+    """A class that sets display:grid, flex or block overrides the browser's own
+    [hidden] { display: none }, so an element shipped hidden shows anyway unless
+    the class also honours [hidden]. That is how "Left view: -- Right view: --"
+    sat above the preview in every layout. Only rules that style the class
+    itself count; a rule scoped under a page state (body.study-ui ...) reveals
+    on purpose."""
+    import re
+
+    css = VIEWER_CSS.read_text(encoding="utf-8")
+    offenders = []
+    for cls in sorted(_hidden_classes()):
+        pattern = rf"(?m)^\s*\.{re.escape(cls)}(?![\w-])\s*(?:,[^{{]*)?\{{([^}}]*)\}}"
+        sets_display = any(
+            re.search(r"display\s*:\s*(?!none)", body) for body in re.findall(pattern, css)
+        )
+        if sets_display and not re.search(rf"\.{re.escape(cls)}\[hidden\]", css):
+            offenders.append(cls)
+    assert not offenders, f"these classes override [hidden]: {offenders}"
+
+
+def test_the_side_by_side_labels_stay_hidden_outside_side_by_side():
+    css = VIEWER_CSS.read_text(encoding="utf-8")
+    assert ".side-by-side-axis-labels[hidden]" in css
+    assert "side-by-side-axis-labels" in _hidden_classes()
+
+
+# ---------------------------------------------------------------------------
+# The display buttons in the keyboard shortcuts dialog (Carlos, after the alpha)
+# ---------------------------------------------------------------------------
+
+
+def _shortcuts_section(section_id: str) -> str:
+    html = VIEWER_HTML.read_text(encoding="utf-8")
+    start = html.index(f'id="{section_id}"')
+    return html[start:html.index("</div>", start)]
+
+
+def _help_forms(button: str) -> list[str]:
+    """How the dialog writes a button the tutorial's key table names."""
+    dots = re.fullmatch(r"dots? ([1-6](?: [1-6])*)", button)
+    if dots:
+        word = "Dot" if " " not in dots.group(1) else "Dots"
+        return [f"<kbd>{word} {dots.group(1)}</kbd>", f"(dots {dots.group(1)})"]
+    letter = re.fullmatch(r"braille ([a-z])", button)
+    if letter:
+        return [f"<kbd>{letter.group(1)}</kbd>"]
+    named = {
+        "the left panning key": ["<kbd>LP</kbd>"],
+        "the right panning key": ["<kbd>RP</kbd>"],
+        "function key 1": ["<kbd>F1</kbd>"],
+        "function key 4": ["<kbd>F4</kbd>"],
+        "Space": ["<kbd>Space</kbd>"],
+    }
+    if button in named:
+        return named[button]
+    if "D-pad" in button:
+        return ["<kbd>D-pad</kbd>"]
+    if button == "the function and panning keys":
+        return ["<kbd>LP</kbd>"]
+    raise AssertionError(f"no help form for {button!r}")
+
+
+def test_each_display_has_a_hidden_section_in_the_shortcuts_dialog():
+    html = VIEWER_HTML.read_text(encoding="utf-8")
+    dialog_start = html.index('id="shortcuts-dialog"')
+    dialog_end = html.index("</dialog>", dialog_start)
+    by_id = _by_id()
+    for section_id in ("dotpad-shortcuts-section", "monarch-shortcuts-section"):
+        assert dialog_start < html.index(f'id="{section_id}"') < dialog_end
+        assert by_id[section_id]["hidden"], f"{section_id} shows before a display connects"
+
+
+def test_a_display_section_shows_only_while_that_display_is_connected():
+    js = VIEWER_JS.read_text(encoding="utf-8")
+    sync = js[js.index("function syncDisplayShortcuts()"):]
+    sync = sync[:sync.index("\n}\n")]
+    assert "dotpadShortcutsSection.hidden = !dotpadConnected;" in sync
+    assert "monarchShortcutsSection.hidden = !monarchHidConnected;" in sync
+    for setter in ("function setMonarchHidConnected(", "function setDotpadConnected("):
+        body = js[js.index(setter):]
+        body = body[:body.index("\n}\n")]
+        assert "syncDisplayShortcuts();" in body, f"{setter} does not update the dialog"
+
+
+def test_the_display_sections_list_every_button_the_key_table_names():
+    """The tutorial's key table is checked against dotpad-integration.js and
+    monarch-hid.js (test_tutorial_lessons.py), so a button there and missing
+    here is one the dialog forgot."""
+    from app import tutorial_lessons as tl
+
+    for device, section_id in (("dotpad", "dotpad-shortcuts-section"), ("monarch", "monarch-shortcuts-section")):
+        section = _shortcuts_section(section_id)
+        for name, entry in tl.KEYS.items():
+            button = entry[device]
+            if not button or name.startswith("pattern_"):
+                continue
+            forms = _help_forms(button)
+            assert any(form in section for form in forms), f"{device} section is missing {name}: {button!r}"
