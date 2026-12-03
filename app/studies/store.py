@@ -64,6 +64,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from ..db import close_local_connection
+
 _DDL = """
 -- One row per participant, ever.
 --
@@ -646,6 +648,9 @@ class StudyStore:
             "last_error": None,
         }
 
+    def close_thread_connection(self) -> None:
+        """Close this thread's connection, as db.close_thread_connections does."""
+        close_local_connection(self._local)
 
     def _get_conn(self) -> sqlite3.Connection:
         """Return this thread's connection, reopening when self.db_path changes (tests)."""
