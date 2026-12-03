@@ -1313,6 +1313,21 @@ function capitalize(text) {
     return text ? text.charAt(0).toUpperCase() + text.slice(1) : text;
 }
 
+/** Put the plane along `axis` at a position from its lowest coordinate (0) to
+ * its highest (1), render and, unless told not to, say the depth it is at. The
+ * tutorial's landmarks are positions along the object, so it puts the slice on
+ * one through this (#245). */
+function setCutPosition(axis, position, emit = announceAlert, { render = true, announce: shouldAnnounce = true } = {}) {
+    const clamped = Math.min(1, Math.max(0, position));
+    const changed = clamped !== viewerState.slicePlanes[axis];
+    viewerState.slicePlanes[axis] = clamped;
+    syncSliceDepthFromPlanes();
+    refreshViewInfoSummary();
+    if (render && changed) sendStateToServer();
+    if (shouldAnnounce) announceDepthValue(viewerState.currentSliceDepth, null, emit);
+    return changed;
+}
+
 /** Move the slice deltaPercent deeper, away from the reader, or shallower when it
  * is negative, and say where it landed. The depth keys, the step buttons, the
  * DotPad's depth dots and the Monarch's depth keys all come through here or

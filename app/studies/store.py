@@ -220,6 +220,20 @@ AXIS_RENDER_COLUMNS = (
     ("slice_percent", "REAL"),
 )
 
+# What the slice columns were called before the slice wording replaced "cut". A
+# writable database is renamed by _migrate; a closed study's opens read-only and
+# never is, so reads fall back to these names.
+LEGACY_AXIS_RENDER_COLUMNS = {"slice_axis": "cut_axis", "slice_side": "cut_side", "slice_percent": "cut_percent"}
+
+
+def _axis_render_value(row: sqlite3.Row, columns: set[str], name: str) -> Any:
+    """`name` from a study_renders row, under its old cut_* name in a database
+    that was never migrated, and None when it has neither."""
+    if name in columns:
+        return row[name]
+    legacy = LEGACY_AXIS_RENDER_COLUMNS.get(name)
+    return row[legacy] if legacy in columns else None
+
 
 def _migrate(conn: sqlite3.Connection) -> None:
     """Add columns introduced after a table's first CREATE.
@@ -325,11 +339,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     render_columns = {row["name"] for row in conn.execute("PRAGMA table_info(study_renders)")}
     # These were first called cut_axis, cut_side and cut_percent. Renaming keeps
     # the values already recorded under the old names.
-    for old_name, new_name in (
-        ("cut_axis", "slice_axis"),
-        ("cut_side", "slice_side"),
-        ("cut_percent", "slice_percent"),
-    ):
+    for new_name, old_name in LEGACY_AXIS_RENDER_COLUMNS.items():
         if old_name in render_columns and new_name not in render_columns:
             conn.execute(f"ALTER TABLE study_renders RENAME COLUMN {old_name} TO {new_name}")
             render_columns.discard(old_name)
@@ -1611,7 +1621,7 @@ class StudyStore:
                     "orientation_z": angle_z,
                     "orientation_basis": row["orientation"],
                     **{
-                        name: row[name] if name in render_columns else None
+                        name: _axis_render_value(row, render_columns, name)
                         for name, _ in AXIS_RENDER_COLUMNS
                     },
                 }

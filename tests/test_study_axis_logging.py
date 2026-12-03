@@ -193,3 +193,51 @@ def test_the_csv_says_whether_shift_was_held(client):
     assert "key_shift" in store_module.LONG_EXPORT_COLUMNS
     shifts = [r["key_shift"] for r in store.export_long_rows(session_id) if r["event_type"] == "keyboard"]
     assert shifts == [True, False, None], "a key recorded before key_shift existed must read blank"
+
+
+
+def _rename_back_to_cut(db_path):
+    """Give the slice columns the names they had before the slice wording."""
+    conn = sqlite3.connect(str(db_path))
+    for new, old in store_module.LEGACY_AXIS_RENDER_COLUMNS.items():
+        conn.execute(f"ALTER TABLE study_renders RENAME COLUMN {new} TO {old}")
+    conn.commit()
+    conn.close()
+
+
+def _record_xyz_render(session_id):
+    store.record_render(
+        session_id, model="part", view="z+", render_mode="Cut", layout_mode="single",
+        depth=60, zoom=0, input_source="keyboard", cache_hit=False, **XYZ_CUT,
+    )
+
+
+def test_a_database_with_the_cut_names_is_renamed_and_keeps_its_values(client):
+    session_id = _start(client)
+    _record_xyz_render(session_id)
+    store._local.__dict__.clear()
+    _rename_back_to_cut(store.db_path)
+
+    store.init_db()
+
+    (row,) = _rows()
+    assert {k: row[k] for k in AXIS_COLUMNS} == XYZ_CUT
+
+
+def test_a_closed_study_never_renamed_still_exports_its_slice_values(client, study_env):
+    """A closed study's database opens read-only, so _migrate never renames it.
+    The export reads the old names there instead of leaving the columns blank."""
+    session_id = _start(client)
+    _record_xyz_render(session_id)
+    _end(client, session_id)
+    store._local.__dict__.clear()
+    _rename_back_to_cut(store.db_path)
+
+    closed = StudyStore(store.db_path, study_env / "logs", read_only=True)
+    try:
+        renders = [r for r in closed.export_long_rows(session_id) if r["event_type"] == "render"]
+    finally:
+        closed._local.__dict__.clear()
+    assert renders, "nothing exported"
+    for row in renders:
+        assert {k: row[k] for k in AXIS_COLUMNS} == XYZ_CUT
