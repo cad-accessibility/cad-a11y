@@ -34,6 +34,7 @@ page_events uses a JSON blob for event_data because client-side event shapes var
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 import sys
@@ -42,6 +43,8 @@ from pathlib import Path
 from typing import Any
 
 from . import email_address
+
+logger = logging.getLogger(__name__)
 
 
 def _default_db_path() -> Path:
@@ -157,20 +160,27 @@ def _get_conn() -> sqlite3.Connection:
     return conn
 
 
+def close_local_connection(local: threading.local) -> None:
+    """Close the connection kept on `local`, which also rolls back anything left
+    uncommitted, and forget it so the next use opens a new one. Shared with
+    studies.store, which keeps its connections the same way."""
+    conn: sqlite3.Connection | None = getattr(local, "conn", None)
+    local.conn = None
+    local.conn_path = None
+    if conn is not None:
+        try:
+            conn.close()
+        except sqlite3.Error:
+            logger.warning("closing a SQLite connection failed", exc_info=True)
+
+
 def close_thread_connections() -> None:
-    """Close this thread's connections, which also rolls back anything left
-    uncommitted. Waitress reuses its threads, so a connection kept per thread
-    would carry its file descriptors and any open transaction from one request
-    into the next; Werkzeug ended the thread after each request (#211)."""
+    """Close this thread's connections. Waitress reuses its threads, so a
+    connection kept per thread would carry its file descriptors and any open
+    transaction from one request into the next; Werkzeug ended the thread after
+    each request (#211)."""
     for local in (_local, _contacts_local):
-        conn: sqlite3.Connection | None = getattr(local, "conn", None)
-        local.conn = None
-        local.conn_path = None
-        if conn is not None:
-            try:
-                conn.close()
-            except sqlite3.Error:
-                pass
+        close_local_connection(local)
 
 
 _CONTACTS_DDL = """

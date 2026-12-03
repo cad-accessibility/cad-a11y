@@ -48,10 +48,12 @@ def test_connections_leave_room_for_every_thread():
 
 
 def test_an_oversized_body_is_bounded_but_flask_still_answers_just_over_the_limit():
-    """Waitress stores a whole body before the app sees it. Its limit bounds that,
-    and sits above Flask's, so a body just over Flask's still gets Flask's 413."""
+    """Waitress stores a whole body before the app sees it, for every open
+    connection. Its limit sits just above Flask's, so a body just over Flask's
+    still gets Flask's 413, and anything larger is not stored past 1 MB more."""
     limit = server.SERVER_OPTIONS["max_request_body_size"]
-    assert server.app.config["MAX_CONTENT_LENGTH"] < limit <= 4 * server.app.config["MAX_CONTENT_LENGTH"]
+    flask_limit = server.app.config["MAX_CONTENT_LENGTH"]
+    assert flask_limit < limit <= flask_limit + 1024 * 1024
 
 
 def test_the_event_stream_sets_no_hop_by_hop_header():
@@ -139,6 +141,22 @@ def test_a_request_leaves_no_database_connection_on_its_thread(tmp_path, monkeyp
     for served in server.studies_registry.runtimes():
         assert getattr(served.store._local, "conn", None) is None, served.slug
     db_module._local.__dict__.clear()
+
+
+def test_closing_a_thread_s_connection_logs_a_failure_and_forgets_it(caplog):
+    """db and studies.store share one helper, so neither swallows an error alone."""
+
+    class FailingConnection:
+        def close(self):
+            raise db_module.sqlite3.OperationalError("disk I/O error")
+
+    local = threading.local()
+    local.conn = FailingConnection()
+    local.conn_path = "/tmp/usage.db"
+    with caplog.at_level("WARNING", logger=db_module.__name__):
+        db_module.close_local_connection(local)
+    assert local.conn is None and local.conn_path is None
+    assert "closing a SQLite connection failed" in caplog.text
 
 
 def test_the_server_answers_with_more_than_1024_descriptors_open(through_waitress):

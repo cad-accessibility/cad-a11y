@@ -2811,9 +2811,11 @@ SERVER_OPTIONS = {
     # Read ahead on a connection while its request runs, so a page that closes
     # frees its stream's thread then, not two heartbeats (up to 75 s) later.
     "channel_request_lookahead": 1,
-    # Waitress stores a whole body before the app sees it. This bounds that, and
-    # sits above Flask's limit so a body just over it still gets Flask's 413.
-    "max_request_body_size": 2 * app.config["MAX_CONTENT_LENGTH"],
+    # Waitress stores a whole body before the app sees it, on disk past 512 KB,
+    # for every open connection. This bounds that to 1 MB past Flask's limit, so a
+    # body just over Flask's limit still gets Flask's 413 and anything larger gets
+    # waitress's.
+    "max_request_body_size": app.config["MAX_CONTENT_LENGTH"] + 1024 * 1024,
 }
 
 
