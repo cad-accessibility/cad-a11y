@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+#### Changed
+*   A study's CSV export calls the slice columns `slice_axis`, `slice_side` and `slice_percent`, which were `cut_axis`, `cut_side` and `cut_percent`. An analysis script that reads them by name needs the new names; a CSV already exported keeps the old ones. A study database with the old names is renamed on start-up, and a closed study's, which opens read-only, still exports its values under the new names.
+
 ## [v1.0.0-alpha.2] - 2026-10-15
 
 ### 2026-10-15

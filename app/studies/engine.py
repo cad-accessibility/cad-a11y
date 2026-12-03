@@ -94,7 +94,7 @@ from flask import (
 
 from . import export, protocol, registry, tokens
 from .registry import StudyRuntime
-from .store import idle_timeout_seconds, now
+from .store import LEGACY_AXIS_RENDER_COLUMNS, idle_timeout_seconds, now
 from .version import app_version
 
 logger = logging.getLogger(__name__)
@@ -730,21 +730,25 @@ def _axis_fields(params: dict[str, Any]) -> dict[str, Any]:
     else is left blank rather than stored: a column is only worth grouping on if
     its values are the ones the viewer can actually send."""
 
+    # A viewer page loaded before the rename still sends the cut_* names.
+    def raw(key: str) -> Any:
+        return params.get(key, params.get(LEGACY_AXIS_RENDER_COLUMNS.get(key, key)))
+
     def pick(key: str, allowed: set[str]) -> str | None:
-        value = params.get(key)
+        value = raw(key)
         return value if isinstance(value, str) and value in allowed else None
 
     def number(key: str) -> float | None:
-        value = params.get(key)
+        value = raw(key)
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             return None
         return float(value) if math.isfinite(value) else None
 
     return {
         "axis_mode": pick("axis_mode", {"turn", "xyz"}),
-        "cut_axis": pick("cut_axis", {"x", "y", "z"}),
-        "cut_side": pick("cut_side", {"above", "below", "front", "back", "right", "left"}),
-        "cut_percent": number("cut_percent"),
+        "slice_axis": pick("slice_axis", {"x", "y", "z"}),
+        "slice_side": pick("slice_side", {"above", "below", "front", "back", "right", "left"}),
+        "slice_percent": number("slice_percent"),
     }
 
 

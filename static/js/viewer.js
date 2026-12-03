@@ -1006,8 +1006,8 @@ function setOrientationFromView(viewToken) {
 // basis for whatever view is currently selected, zoom back out to 0, and
 // bring the slice plane back to the middle (50%) of every axis, in both axis
 // modes -- otherwise a rotated, zoomed-in, or deeply-sliced view came back
-// centred on itself rather than on the object. Does not touch which named view is selected, or
-// send anything to the server itself -- callers still own
+// centred on itself rather than on the object. Does not touch which named
+// view is selected, or send anything to the server itself -- callers still own
 // clearCameraCenterState(), setting currentMoveCamera = "reset", and the
 // single sendStateToServer() call, same as before.
 function resetOrientationZoomAndDepth() {
@@ -1198,11 +1198,6 @@ viewerState.showOriginMarker = false;
 // The render mode M found showing, to go back to when the marker is turned off.
 viewerState.renderModeBeforeOriginMarker = null;
 viewerState.singleKeyShortcuts = true;
-
-/** The model axis the current view slices along: 'x', 'y' or 'z'. */
-function currentCutAxis() {
-    return activeSliceAxis().axis;
-}
 
 function currentBasis() {
     return {
@@ -3918,12 +3913,12 @@ function moveObjectQuietly(direction) {
  * (percent from its lowest coordinate, the same from either side). Sent with
  * every render too, so the render rows and the CSV carry it. */
 function axisLogFields() {
-    const axis = currentCutAxis();
+    const axis = activeSliceAxis().axis;
     return {
         axis_mode: viewerState.axisMode,
-        cut_axis: axis,
-        cut_side: VIEW_SIDES_BRAILLE[viewerState.currentView] || null,
-        cut_percent: Math.round(viewerState.slicePlanes[axis] * 10000) / 100,
+        slice_axis: axis,
+        slice_side: VIEW_SIDES_BRAILLE[viewerState.currentView] || null,
+        slice_percent: Math.round(viewerState.slicePlanes[axis] * 10000) / 100,
     };
 }
 
