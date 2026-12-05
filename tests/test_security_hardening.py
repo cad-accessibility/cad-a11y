@@ -329,3 +329,36 @@ def test_overlapping_quiet_sections_restore_the_streams(monkeypatch):
 def test_viewers_cannot_use_up_a_studys_streams(monkeypatch):
     monkeypatch.setattr(limits.STREAMS, "total", 0)
     assert limits.STUDY_STREAMS.take("a")
+
+
+def test_one_address_cannot_use_up_the_file_count(client, monkeypatch):
+    monkeypatch.setattr(server, "_upload_sources", {})
+    monkeypatch.setattr(server, "MAX_UPLOAD_CLIENT_FILES", 2)
+    assert [_upload(client, f"n{n}.stl").status_code for n in range(3)] == [200, 200, 507]
+
+
+def test_only_so_many_meshes_load_at_once(monkeypatch, tmp_path):
+    import threading
+
+    release, lock, running, most = threading.Event(), threading.Lock(), [0], [0]
+
+    class Slow:
+        def __init__(self, *_paths):
+            with lock:
+                running[0] += 1
+                most[0] = max(most[0], running[0])
+            release.wait(0.5)
+            with lock:
+                running[0] -= 1
+
+    monkeypatch.setattr(server, "CADComparisonRenderer", Slow)
+    monkeypatch.setattr(server, "renderers_by_model", type(server.renderers_by_model)())
+    threads = [
+        threading.Thread(target=server._renderer_for_path, args=(tmp_path / f"{n}.stl",))
+        for n in range(5)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+    assert most[0] == server.MAX_CONCURRENT_LOADS

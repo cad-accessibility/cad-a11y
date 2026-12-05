@@ -797,10 +797,16 @@ def _renderer_for_path(model_path: Path) -> CADComparisonRenderer:
         return renderer
 
 
+# Different models load side by side, but a mesh load is the largest allocation
+# there is, and anyone can ask for one.
+MAX_CONCURRENT_LOADS = 2
+_load_slots = threading.BoundedSemaphore(MAX_CONCURRENT_LOADS)
+
+
 def _build_renderer(model_path: Path) -> CADComparisonRenderer:
     _log(f"Initializing CAD renderer with: {model_path}")
     out_guard, err_guard = _renderer_stdio_guard()
-    with out_guard, err_guard:
+    with _load_slots, out_guard, err_guard:
         # Slice-graph precompute is expensive and only feeds a mode the
         # simplified workshop viewer can't reach, so it's kicked off lazily
         # (CADComparisonRenderer._get_zoom_filtered_slice_profile) on first
@@ -2215,7 +2221,8 @@ def _reconcile_uploads() -> dict[str, int]:
 
 MAX_UPLOAD_TOTAL_BYTES = limits.env_int("MAX_UPLOAD_TOTAL_MB", 2048) * 1024 * 1024
 MAX_UPLOAD_FILES = limits.env_int("MAX_UPLOAD_FILES", 500)
-# What one address may have stored, so that one caller cannot fill the quota.
+# What one address may have stored, so that one caller cannot fill either quota.
+MAX_UPLOAD_CLIENT_FILES = limits.env_int("MAX_UPLOAD_CLIENT_FILES", 100)
 MAX_UPLOAD_CLIENT_BYTES = limits.env_int("MAX_UPLOAD_CLIENT_MB", 400) * 1024 * 1024
 # Which address sent each upload. In memory: a restart starts every address anew.
 _upload_sources: dict[str, str] = {}
@@ -2230,7 +2237,7 @@ class UploadsFull(Exception):
 def _check_upload_quota(size: int, source: str) -> None:
     """Raise UploadsFull if size more bytes from source would pass a limit.
     The name being claimed is already on disk, empty."""
-    count = total = from_source = 0
+    count = total = from_source = files_from_source = 0
     for path in UPLOAD_DIR.iterdir():
         if path.suffix.lower() in MODEL_SUFFIXES:
             with contextlib.suppress(OSError):
@@ -2239,10 +2246,12 @@ def _check_upload_quota(size: int, source: str) -> None:
                 total += held
                 if _upload_sources.get(path.name) == source:
                     from_source += held
+                    files_from_source += 1
     if (
         count > MAX_UPLOAD_FILES
         or total + size > MAX_UPLOAD_TOTAL_BYTES
         or from_source + size > MAX_UPLOAD_CLIENT_BYTES
+        or files_from_source >= MAX_UPLOAD_CLIENT_FILES
     ):
         raise UploadsFull()
 
@@ -2309,6 +2318,8 @@ def _save_and_index_stl(
             _check_upload_quota(size, source)
             save_fn(dest)
             _upload_sources[filename] = source
+            for gone in [n for n in _upload_sources if not (UPLOAD_DIR / n).exists()]:
+                del _upload_sources[gone]
     except Exception:
         dest.unlink(missing_ok=True)
         raise
