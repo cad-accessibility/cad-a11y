@@ -3388,6 +3388,8 @@ function applyServerState(data) {
         // every reconnect attempt (normal behavior), which would block all renders.
         // Connection state is managed exclusively by the health poll below.
         console.warn('SSE connection error — will reconnect automatically.');
+        // A refusal, such as the server's stream limit, closes the source for good.
+        if (evtSource.readyState === EventSource.CLOSED) setTimeout(connectSSE, 30000);
     };
 })();
 

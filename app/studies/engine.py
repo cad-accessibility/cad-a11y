@@ -92,6 +92,7 @@ from flask import (
     stream_with_context,
 )
 
+from .. import limits
 from . import export, protocol, registry, tokens
 from .registry import StudyRuntime
 from .store import LEGACY_AXIS_RENDER_COLUMNS, idle_timeout_seconds, now
@@ -1466,6 +1467,12 @@ def _stream(runtime: StudyRuntime, role: str, session: dict[str, Any] | None) ->
     participant's page.
     """
     session_id = int(session["id"]) if session else None
+    client = limits.client_key(request)
+    # The panel is signed in, so it takes no slot: nobody without the token can
+    # fill the way to it.
+    slots = limits.STUDY_STREAMS if role == "participant" else None
+    if slots and not slots.take(client):
+        return jsonify({"status": "error", "message": "Too many open streams."}), 503
 
     def generate():
         client_queue: _queue_module.Queue[str] = _queue_module.Queue(maxsize=32)
@@ -1489,7 +1496,7 @@ def _stream(runtime: StudyRuntime, role: str, session: dict[str, Any] | None) ->
                 if subscriber in runtime.subscribers:
                     runtime.subscribers.remove(subscriber)
 
-    return Response(
+    response = Response(
         stream_with_context(generate()),
         mimetype="text/event-stream",
         headers={
@@ -1498,6 +1505,9 @@ def _stream(runtime: StudyRuntime, role: str, session: dict[str, Any] | None) ->
             "Connection": "keep-alive",
         },
     )
+    if slots:
+        response.call_on_close(lambda: slots.give_back(client))
+    return response
 
 
 @studies_bp.route("/studies/<slug>/stream", methods=["GET"])

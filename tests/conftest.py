@@ -56,3 +56,13 @@ def data_env():
     environment of its own. Without them that import seeds the built-in models
     into the repo's data/models."""
     return dict(DATA_ENV)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_limits():
+    """Rate limits and stream slots are counted per process, and every test
+    client has the same address, so each test starts from zero."""
+    from app import limits
+
+    limits.reset()
+    yield
