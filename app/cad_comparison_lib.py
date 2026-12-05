@@ -501,6 +501,9 @@ class CADComparisonRenderer:
             ]
         limits = np.array(limits)
         with self._oriented_limits_lock:
+            # A caller chooses the basis, so the memo is bounded.
+            if len(self._oriented_limits) >= 64:
+                self._oriented_limits.clear()
             self._oriented_limits[key] = limits
         return limits
 

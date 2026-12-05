@@ -302,29 +302,14 @@ def test_typing_someone_elses_email_shows_and_deletes_nothing(owner, stranger, i
     assert owner.delete(f"/models/{filename}").status_code == 200
 
 
-def test_the_workshop_does_not_match_an_email(owner, stranger):
-    """/workshop?name= used to hand over the session of any viewer who had typed
-    that address, with their uploads and their delete button."""
+def test_the_workshop_hands_nobody_a_session(owner, stranger):
+    """/workshop?name= handed a participant's session, with their uploads and
+    their delete button, to anyone who typed the name."""
     _identify(owner, email="a@example.com")
     _upload(owner)
 
     response = stranger.get("/workshop?name=a@example.com")
-    assert response.status_code == 200
-    assert b"could not find a model for that name" in response.data
     assert "cad_session" not in response.headers.get("Set-Cookie", "")
-
-
-def test_the_workshop_still_finds_a_participant_by_first_name(stranger):
-    ingest = stranger.post(
-        "/ingest",
-        data={"file": (io.BytesIO(PRIVATE_SOURCE.read_bytes()), "zoe.stl"), "first_name": "Zoe"},
-        content_type="multipart/form-data",
-    ).get_json()
-
-    response = stranger.get("/workshop?name=zoe")
-    assert response.status_code == 302
-    assert f"model={ingest['model_stem']}" in response.headers["Location"]
-
 
 
 # ---------------------------------------------------------------------------

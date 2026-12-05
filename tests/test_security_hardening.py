@@ -1,0 +1,258 @@
+"""What an anonymous caller must not be able to do."""
+
+from __future__ import annotations
+
+import io
+import os
+import time
+from pathlib import Path
+
+import pytest
+
+import app.db as db_module
+from app import limits, server
+from app.server import app as flask_app
+
+STL = (Path(__file__).resolve().parent.parent / "builtin_models" / "cube.stl").read_bytes()
+TAB = "tab-" + "c" * 32
+
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    monkeypatch.setattr(db_module, "DB_PATH", tmp_path / "usage.db")
+    db_module._local.__dict__.clear()
+    db_module._contacts_local.__dict__.clear()
+    db_module.init_db()
+    before = set(server.UPLOAD_DIR.iterdir())
+    with flask_app.test_client() as c:
+        yield c
+    for path in set(server.UPLOAD_DIR.iterdir()) - before:
+        path.unlink()
+    with server.uploaded_models_lock:
+        server.uploaded_models_by_session.clear()
+    server._model_list_last_refresh = 0.0
+    server._refresh_model_list_if_stale()
+    db_module._local.__dict__.clear()
+    db_module._contacts_local.__dict__.clear()
+
+
+def _upload(client, name="part.stl", **headers):
+    return client.post(
+        "/upload",
+        data={"file": (io.BytesIO(STL), name), "upload_session_id": TAB},
+        content_type="multipart/form-data",
+        headers=headers,
+    )
+
+
+@pytest.mark.parametrize("path", ["/ingest", "/ingest-test"])
+def test_ingest_is_gone(client, path):
+    assert client.post(path, data=STL).status_code in (404, 405)
+
+
+@pytest.mark.parametrize("kind", ["js", "css"])
+@pytest.mark.parametrize("target", ["../../app/server.py", "..%2F..%2Fapp%2Fserver.py"])
+def test_static_routes_stay_in_their_folder(client, kind, target):
+    assert client.get(f"/static/{kind}/{target}").status_code == 404
+
+
+def test_a_file_planted_in_the_model_folder_is_not_public(client, monkeypatch):
+    monkeypatch.setenv("CAD_A11Y_SHIPPED_MODELS_ONLY", "1")
+    planted = server.MODEL_DIR / "planted_by_ingest.stl"
+    planted.write_bytes(STL)
+    try:
+        assert "planted_by_ingest" not in client.get("/models").get_json()["model_list"]
+        assert client.post("/render", json={"model": "planted_by_ingest"}).status_code == 404
+    finally:
+        planted.unlink()
+
+
+def test_the_public_deployment_lists_only_shipped_models():
+    compose = (Path(__file__).resolve().parent.parent / "docker-compose.yml").read_text()
+    assert 'CAD_A11Y_SHIPPED_MODELS_ONLY:-1}' in compose
+
+
+@pytest.mark.parametrize(
+    "width,height", [(100000, 100000), (1, 100000), (100000, 1), (10**30, 10**30)]
+)
+def test_grid_size_is_bounded(width, height):
+    grid = server._target_grid({"target_pixel_width": width, "target_pixel_height": height})
+    assert max(grid) <= limits.MAX_GRID_PIXELS and min(grid) >= 1
+
+
+@pytest.mark.parametrize(
+    "path,body,key",
+    [
+        ("/render/export-source", {"export_width": 10**7}, "image_shape"),
+        ("/render/preview", {"preview_width": 10**7}, "render_preview_shape"),
+        (
+            "/render/preview",
+            {"preview_width": 10**7, "target_pixel_width": 1, "target_pixel_height": 512},
+            "render_preview_shape",
+        ),
+    ],
+)
+def test_image_size_is_bounded(client, monkeypatch, path, body, key):
+    asked = []
+    real = server.CADComparisonRenderer.render
+
+    def spy(self, params, *, screen_size=None):
+        asked.append(screen_size)
+        assert max(screen_size) <= limits.MAX_IMAGE_PIXELS, screen_size
+        return real(self, params, screen_size=[96, 40])
+
+    monkeypatch.setattr(server.CADComparisonRenderer, "render", spy)
+    server.preview_payload_cache.clear()
+    assert client.post(path, json=body).status_code == 200
+    assert asked
+
+
+def test_only_uploads_may_send_a_large_body(client):
+    big = {"event_type": "export", "event_data": {"x": "a" * limits.MAX_JSON_BYTES}}
+    assert client.post("/events/track", json=big).status_code == 413
+    medium = {"event_type": "export", "event_data": {"x": "a" * limits.MAX_EVENT_DATA_BYTES}}
+    assert client.post("/events/track", json=medium).status_code == 413
+
+
+def test_uploads_are_rate_limited(client, monkeypatch):
+    monkeypatch.setitem(limits.RATE_LIMITS, "upload_model", limits.RateLimiter(2, 10, 600))
+    assert [_upload(client).status_code for _ in range(3)] == [200, 200, 429]
+
+
+def test_a_forged_forwarded_header_buys_nothing_from_a_public_address():
+    with flask_app.test_request_context(
+        environ_base={"REMOTE_ADDR": "8.8.8.8"}, headers={"X-Forwarded-For": "1.2.3.4"}
+    ):
+        assert limits.client_key(server.request) == "8.8.8.8"
+    with flask_app.test_request_context(
+        environ_base={"REMOTE_ADDR": "172.18.0.1"}, headers={"X-Forwarded-For": "1.2.3.4, 9.9.9.9"}
+    ):
+        assert limits.client_key(server.request) == "9.9.9.9"
+
+
+def test_uploads_stop_at_the_quota(client, monkeypatch):
+    assert _upload(client, "first.stl").status_code == 200
+    kept = set(server.UPLOAD_DIR.iterdir())
+    monkeypatch.setattr(server, "MAX_UPLOAD_TOTAL_BYTES", len(STL))
+    assert _upload(client, "second.stl").status_code == 507
+    assert set(server.UPLOAD_DIR.iterdir()) == kept
+
+
+def test_old_uploads_expire_but_not_on_the_first_run(client):
+    marker = server.UPLOAD_DIR / ".retention-started"
+    marker.unlink(missing_ok=True)
+    name = _upload(client, "old.stl").get_json()["filename"]
+    long_ago = time.time() - 90 * 86400
+    os.utime(server.UPLOAD_DIR / name, (long_ago, long_ago))
+    server._expire_uploads()
+    assert (server.UPLOAD_DIR / name).exists()
+    os.utime(marker, (long_ago, long_ago))
+    server._expire_uploads()
+    assert not (server.UPLOAD_DIR / name).exists()
+
+
+def test_a_demo_header_cannot_take_over_another_upload(client):
+    """Delete with the header kept the ownership row; the next upload made with
+    the header took the same name and so belonged to the first browser."""
+    client.post("/session/identify", json={"consent": True})
+    name = _upload(client, "bracket.stl").get_json()["filename"]
+    demo = {"X-CAD-Demo": "1"}
+    assert client.delete(f"/models/{name}", headers=demo).status_code == 404
+    assert (server.UPLOAD_DIR / name).exists()
+
+    (server.UPLOAD_DIR / name).unlink()  # gone, its row still live
+    with flask_app.test_client() as victim:
+        assert _upload(victim, "bracket.stl", **demo).get_json()["filename"] != name
+
+
+def test_print_exports_are_off_by_default(client, monkeypatch):
+    written = []
+    monkeypatch.setattr(server.recording.current(), "print_render", lambda *a: written.append(a))
+    monkeypatch.delenv("CAD_A11Y_PRINT_EXPORT", raising=False)
+    server._save_print_if_requested({"print_view": True}, None, None)
+    assert not written
+
+
+def test_the_braille_log_is_rotated_and_names_no_caller(tmp_path, monkeypatch):
+    log = tmp_path / "events.jsonl"
+    log.write_text("x" * 100)
+    monkeypatch.setattr(server, "BRAILLE_LOG_PATH", log)
+    monkeypatch.setattr(server, "BRAILLE_LOG_MAX_BYTES", 50)
+    server._write_braille_event({"event": "braille_send"})
+    assert (tmp_path / "events.jsonl.1").read_text() == "x" * 100
+    assert "braille_send" in log.read_text()
+    with flask_app.test_request_context("/render", method="POST"):
+        assert set(server._collect_request_context()) == {"endpoint", "method"}
+
+
+def test_event_streams_are_capped(client, monkeypatch):
+    monkeypatch.setattr(limits.STREAMS, "per_client", 1)
+    assert limits.STREAMS.take("127.0.0.1")
+    assert client.get("/events").status_code == 503
+
+
+def test_a_closed_event_stream_gives_its_slot_back(client):
+    stream = client.get("/events", buffered=False)
+    assert stream.status_code == 200 and limits.STREAMS._held == {"127.0.0.1": 1}
+    stream.close()
+    assert limits.STREAMS._held == {}
+
+
+def test_an_upload_is_not_precomputed_until_asked(monkeypatch):
+    started = []
+
+    class Engine:
+        def start_background_slice_precompute(self):
+            started.append(1)
+
+    monkeypatch.setattr(server, "_renderer_for_path", lambda path: Engine())
+    server._warm_one_model(server.UPLOAD_DIR / "heavy.stl")
+    assert not started
+
+
+def test_errors_do_not_name_server_folders(client):
+    (server.UPLOAD_DIR / "broken.step").write_bytes(b"not a model")
+    server._model_list_last_refresh = 0.0
+    server._refresh_model_list_if_stale()
+    with server.uploaded_models_lock:
+        server.uploaded_models_by_session[TAB] = {str((server.UPLOAD_DIR / "broken.step").resolve())}
+    reply = client.post("/render", json={"model": "broken"}, headers={"X-Upload-Session": TAB})
+    assert reply.status_code == 400
+    assert str(server.UPLOAD_DIR) not in reply.get_json()["message"]
+
+
+def test_without_paths():
+    assert limits.without_paths("Failed to load '/a/b c/x/broken.step': bad").endswith("broken.step': bad")
+    assert "/tmp/" not in limits.without_paths("no file /tmp/q/converted.glb")
+    assert limits.without_paths("read/write failed") == "read/write failed"
+
+
+def test_huge_test_pattern_is_refused_not_a_crash(client):
+    reply = client.post("/tutorial/test-pattern", data='{"corner":"tl","width":1e999,"height":4}',
+                        content_type="application/json")
+    assert reply.status_code == 400
+
+
+def test_other_sites_get_no_cors_grant(client):
+    reply = client.options(
+        "/upload", headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "POST"}
+    )
+    assert "Access-Control-Allow-Origin" not in reply.headers
+
+
+def test_one_address_cannot_lock_everyone_out_of_usage(client, monkeypatch):
+    from app import usage_routes
+    from app.studies import tokens
+
+    monkeypatch.setenv(usage_routes.HASH_ENV, "set")
+    monkeypatch.setattr(tokens, "is_well_formed", lambda value: True)
+    monkeypatch.setattr(tokens, "verify", lambda password, expected: password == "right")
+    usage_routes._failures.clear()
+    wrong = {"Authorization": "Basic dTp3cm9uZw=="}
+    right = {"Authorization": "Basic dTpyaWdodA=="}
+    attacker = {"REMOTE_ADDR": "8.8.8.8"}
+    for _ in range(usage_routes.FAILURE_LIMIT):
+        client.get("/usage", headers=wrong, environ_base=attacker)
+    assert client.get("/usage", headers=right, environ_base=attacker).status_code == 429
+    assert client.get("/usage", headers=right, environ_base={"REMOTE_ADDR": "9.9.9.9"}).status_code == 200
+    usage_routes._failures.clear()

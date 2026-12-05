@@ -327,7 +327,7 @@ A 503 from Apache means the proxy cannot reach the app container. Work outward f
    docker compose exec app sh -c 'ls /project/data/models | wc -l; ls /project/data/uploads | wc -l'
    ```
 
-   The models directory should hold the shipped built-ins plus anything left over from before uploads were separated. `scripts/cleanup_ingest_models.py` reports the leftovers and removes them with `--apply`. See the README section on where models are stored.
+   The models directory should hold the shipped built-ins plus anything left over from before uploads were separated or from the removed `/ingest`. `docker-compose.yml` keeps those out of the model list. `scripts/cleanup_ingest_models.py` reports the leftovers and removes them with `--apply`. See the README section on where models are stored.
 
 ## Contacts
 

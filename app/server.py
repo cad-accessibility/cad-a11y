@@ -39,12 +39,11 @@ from urllib.parse import quote
 import uuid
 
 import numpy as np
-from flask import Flask, Response, has_request_context, jsonify, redirect, request, send_file, stream_with_context
+from flask import Flask, Response, has_request_context, jsonify, redirect, request, send_file, send_from_directory, stream_with_context
 from werkzeug.utils import secure_filename
-from flask_cors import CORS
 from PIL import Image
 
-from . import api, db, email_address, recording, tutorial, usage_routes
+from . import api, db, email_address, limits, recording, tutorial, usage_routes
 from .studies import engine as studies_engine
 from .studies import registry as studies_registry
 from .braille_display import (
@@ -61,9 +60,9 @@ from src.converter.render_low_res import dilate_mask, raised_ink_mask, save_bina
 logging.getLogger("werkzeug").setLevel(logging.ERROR)
 
 app = Flask(__name__)
-CORS(app)
-# Cap request bodies (uploads and /ingest); default 100 MB. Oversized requests
-# are rejected with 413 before the handler runs.
+# No CORS: every page that calls these routes is served by this app.
+# Cap upload bodies; default 100 MB. Every other body is held to
+# limits.MAX_JSON_BYTES by _bound_the_request.
 app.config["MAX_CONTENT_LENGTH"] = int(os.getenv("MAX_UPLOAD_MB", "100") or "100") * 1024 * 1024
 # /api/v1, where tools will send models (#236), and its one error shape.
 api.install(app)
@@ -294,6 +293,7 @@ def _resolve_braille_log_path() -> Path:
 
 
 BRAILLE_LOG_PATH = _resolve_braille_log_path()
+BRAILLE_LOG_MAX_BYTES = limits.env_int("BRAILLE_LOG_MAX_MB", 100) * 1024 * 1024
 
 _SESSION_COOKIE = "cad_session"
 _SESSION_MAX_AGE = 365 * 24 * 3600  # 1 year
@@ -343,38 +343,6 @@ def _attach_session_cookie(response: Response, session_id: str) -> Response:
         secure=is_https,
     )
     return response
-
-
-# ---------------------------------------------------------------------------
-# Workshop participants. The calling tool sends the participant's first name with the
-# STL; we key each participant on their (normalised) first name and give them a unique
-# user id so their models and in-app actions can be linked together for the research.
-# ---------------------------------------------------------------------------
-def _normalize_name(raw: Any) -> str | None:
-    """Normalise a participant first name into a stable, case- and spacing-insensitive
-    lookup key (e.g. '  Alex ' and 'alex' both match). Returns None if empty."""
-    if raw is None:
-        return None
-    key = " ".join(str(raw).strip().lower().split())
-    return key or None
-
-
-def _participant_for_name(first_name: str) -> str:
-    """Return the workshop participant id (a unique session id) for this normalised
-    first name, creating one the first time the name is seen and reusing it afterwards
-    so a participant's iterations attach to the same record. Workshop participants are
-    flagged so their in-app actions are recorded without the analytics consent dialog.
-
-    First names are not unique, so two people sharing one first name share one record;
-    the workshop mitigates that out of band (name tags, photos)."""
-    existing = db.get_session_id_for_identifier(first_name)
-    if existing:
-        recording.current().touch_session(existing)  # refresh last_seen_at
-        return existing
-    user_id = str(uuid.uuid4())
-    recording.current().touch_session(user_id)
-    recording.current().enroll_workshop_participant(user_id, first_name)
-    return user_id
 
 
 DEFAULT_RENDER_PARAMS: dict[str, Any] = {
@@ -481,6 +449,11 @@ def _discover_models() -> list[Path]:
     search_dirs = list(dict.fromkeys([MODEL_DIR, UPLOAD_DIR]))
     for model_dir in search_dirs:
         found = [p for p in model_dir.glob("*") if p.suffix.lower() in MODEL_SUFFIXES]
+        # Everything listed from MODEL_DIR is public. On a public server only
+        # what ships is listed: the removed /ingest route let anyone put a file
+        # there, and nobody has a shell on those servers to take it out.
+        if model_dir == MODEL_DIR and os.getenv("CAD_A11Y_SHIPPED_MODELS_ONLY", "") == "1":
+            found = [p for p in found if (BUILTIN_SOURCE_DIR / p.name).is_file()]
         # STL ahead of STEP, as when each spelling was globbed in turn, so the
         # first model found, which is the default, is the same one as before.
         models.extend(sorted(found, key=lambda p: (p.suffix.lower() != ".stl", p)))
@@ -864,6 +837,10 @@ def _warm_one_model(model_path: Path) -> None:
     loader checks the signature, so an unchanged model costs a file read.
     """
     engine = _renderer_for_path(model_path)
+    # Slice data is minutes of CPU for a heavy mesh, and anyone can upload one:
+    # an upload gets it when somebody first opens its slice graph.
+    if not _is_builtin(model_path):
+        return
     engine.start_background_slice_precompute()
     # Wait, so the queue really is one model at a time. Without this the worker
     # would start every model's precompute thread at once, which is the pool this
@@ -1003,8 +980,6 @@ def _collect_request_context() -> dict[str, Any]:
     return {
         "endpoint": request.path,
         "method": request.method,
-        "remote_addr": request.remote_addr,
-        "user_agent": request.user_agent.string,
     }
 
 
@@ -1018,6 +993,12 @@ def _write_braille_event(event: dict[str, Any]) -> None:
         BRAILLE_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
         line = json.dumps(event, sort_keys=True, ensure_ascii=False)
         with braille_log_lock:
+            # One older file is kept, so the log cannot fill the disk.
+            if (
+                BRAILLE_LOG_PATH.exists()
+                and BRAILLE_LOG_PATH.stat().st_size >= BRAILLE_LOG_MAX_BYTES
+            ):
+                os.replace(BRAILLE_LOG_PATH, f"{BRAILLE_LOG_PATH}.1")
             with BRAILLE_LOG_PATH.open("a", encoding="utf-8") as handle:
                 handle.write(line + "\n")
     except OSError as error:
@@ -1054,9 +1035,11 @@ def _target_grid(params: dict[str, Any]) -> tuple[int, int] | None:
         return None
     try:
         width, height = int(width), int(height)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
-    return (width, height) if width > 0 and height > 0 else None
+    if width <= 0 or height <= 0:
+        return None
+    return limits.fit_size(width, height, limits.MAX_GRID_PIXELS)
 
 
 def _make_hifi_preview(
@@ -1076,7 +1059,9 @@ def _make_hifi_preview(
     if grid is None:
         grid = DEFAULT_SCREEN_SIZE
     w0, h0 = grid
-    hifi_h = max(1, int(round(preview_width * h0 / w0)))
+    preview_width, hifi_h = limits.fit_size(
+        preview_width, max(1, int(round(preview_width * h0 / w0))), limits.MAX_IMAGE_PIXELS
+    )
 
     payload = _get_braille_payload_at_size(
         params,
@@ -1141,8 +1126,11 @@ def _render_and_send(
 def _save_print_if_requested(params: dict[str, Any], result: RenderResult, img_data: np.ndarray) -> None:
     """A print export is a file on disk carrying what was on the display, so it
     goes through the recorder like every other write rather than straight to
-    RENDERS_DIR. On the demo path the recorder is null and no file appears."""
-    if not params.get("print_view"):
+    RENDERS_DIR. On the demo path the recorder is null and no file appears.
+
+    Off unless CAD_A11Y_PRINT_EXPORT=1: nothing ever deletes these files, and
+    the viewer never asks for one."""
+    if os.getenv("CAD_A11Y_PRINT_EXPORT", "") != "1" or not params.get("print_view"):
         return
     recording.current().print_render(params, result, img_data)
 
@@ -1193,7 +1181,7 @@ def _img_to_png_bytes(img_array: np.ndarray) -> io.BytesIO:
 def _coerce_positive_int(value: Any, default: int) -> int:
     try:
         parsed = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     if parsed <= 0:
         return default
@@ -1597,11 +1585,10 @@ else:
     )
 
 
-# Paths a demo client has no business on. Two of them write durable state that
-# does not pass through the recorder -- /studies allocates participant
-# identifiers and opens session logs, /ingest writes a model into the public
-# built-in directory -- so for those the recorder swap is not the whole answer
-# and the request is refused outright.
+# Paths a demo client has no business on. /studies writes durable state that
+# does not pass through the recorder -- it allocates participant identifiers and
+# opens session logs -- so there the recorder swap is not the whole answer and
+# the request is refused outright.
 #
 # On a station launched with CAD_A11Y_DEMO=1 the study routes do not exist at
 # all, which is the stronger guarantee. This closes the same door on a server
@@ -1612,7 +1599,7 @@ else:
 # review).
 #
 # /usage is the usage report: it shows what other people did with the viewer.
-_CLOSED_TO_DEMO = ("/studies", "/ingest", "/api")
+_CLOSED_TO_DEMO = ("/studies", "/api")
 # By path, not request.blueprint: a method the route does not take fails routing,
 # which leaves the blueprint unset.
 _USAGE_PATHS = frozenset(
@@ -1644,6 +1631,22 @@ def _bind_recorder_for_request():
                 "message": "Not available in demo mode.",
             }
         ), 404
+    return None
+
+
+@app.before_request
+def _bound_the_request():
+    """Rate limits, and a small body everywhere a file is not expected."""
+    limiter = limits.RATE_LIMITS.get(request.endpoint or "")
+    if limiter is not None:
+        wait = limiter.wait_for(limits.client_key(request))
+        if wait:
+            response = jsonify({"status": "error", "message": "Too many requests. Try again shortly."})
+            return response, 429, {"Retry-After": str(int(wait))}
+    if request.endpoint != "upload_model":
+        request.max_content_length = limits.MAX_JSON_BYTES
+        if (request.content_length or 0) > limits.MAX_JSON_BYTES:
+            return jsonify({"status": "error", "message": "Request body too large."}), 413
     return None
 
 
@@ -1738,62 +1741,12 @@ def serve_viewer():
     return send_file(REPO_ROOT / "accessible-3d-viewer.html")
 
 
-def _render_workshop_entry(notice: bool = False) -> Response:
-    """Serve the accessible first-name entry page. No JS required; screen-reader/braille
-    friendly. The participant types their first name and we normalise it on submit."""
-    notice_html = (
-        '<p class="workshop-notice" role="alert">We could not find a model for that '
-        "name yet. Please check your first name and try again.</p>"
-        if notice
-        else ""
-    )
-    html = (REPO_ROOT / "workshop-entry.html").read_text(encoding="utf-8")
-    return Response(html.replace("<!--NOTICE-->", notice_html), mimetype="text/html")
-
-
 @app.route("/workshop", methods=["GET"])
 def workshop():
-    """Simplified workshop entry point.
-
-    ``?model=<stem>``  serve the viewer (viewer.js renders it in simplified mode).
-    ``?name=<first>``  resolve the participant's first name to their latest model and
-                       redirect into the pre-loaded viewer, attaching their cookie.
-    (no params)        the accessible first-name entry page.
-    """
+    """The simplified viewer (viewer.js renders it in simplified mode)."""
     if request.args.get("model"):
         return send_file(REPO_ROOT / "accessible-3d-viewer.html")
-
-    name_param = request.args.get("name")
-    raw_name = (name_param or "").strip()
-    if not raw_name:
-        # A name that is present but blank (e.g. only spaces) means the participant
-        # submitted something unusable, so tell them rather than silently re-rendering
-        # an empty form with no explanation for a screen reader to announce.
-        return _render_workshop_entry(notice=name_param is not None)
-
-    normalized_name = _normalize_name(raw_name)
-    if normalized_name:
-        filename = db.get_latest_model_for_identifier(normalized_name)
-        if filename:
-            _refresh_model_list_if_stale()
-            stem = Path(filename).stem
-            if stem in MODEL_NAME_LIST:
-                # Attach the participant's session cookie so their in-app actions
-                # (renders, key presses) log against them, then open their model.
-                resp = redirect(f"/workshop?model={quote(stem)}", code=302)
-                user_id = db.get_session_id_for_identifier(normalized_name)
-                if user_id:
-                    recording.current().attach_session_cookie(resp, user_id)
-                return resp
-    return _render_workshop_entry(notice=True)
-
-
-@app.route("/ingest-test", methods=["GET"])
-def ingest_test():
-    """Serve the static ingest test harness so it can be reached in a browser while the
-    app is running (e.g. in Docker): navigate here, enter a participant name, and send
-    the bundled sample STL to /ingest to exercise the whole workshop flow."""
-    return send_file(REPO_ROOT / "examples" / "ingest-test.html")
+    return redirect("/", code=302)
 
 
 @app.route("/", methods=["GET"])
@@ -1969,7 +1922,7 @@ def render_view():
         raise  # answered by _model_not_available: a 404, not a failed render
     except Exception as error:
         _log(f"Error rendering: {error}", force=True)
-        return jsonify({"status": "error", "message": str(error)}), 400
+        return jsonify({"status": "error", "message": limits.without_paths(str(error))}), 400
 
 
 @app.route("/render/status", methods=["POST"])
@@ -2123,6 +2076,61 @@ def _cleanup_uploaded_models_for_session(session_id: str | None) -> dict[str, An
     return {"deleted": deleted, "errors": errors}
 
 
+UPLOAD_RETENTION_DAYS = float(os.getenv("UPLOAD_RETENTION_DAYS", "").strip() or 30)
+_EXPIRY_INTERVAL = 3600.0
+_last_expiry = float("-inf")
+
+
+def _expire_uploads() -> int:
+    """Delete uploads older than the retention period; 0 days keeps them all.
+
+    The first run leaves a marker, and nothing counts as older than it, so
+    files already on a server get the whole period from the first deploy.
+    """
+    global _last_expiry, AVAILABLE_MODELS, MODEL_NAME_LIST
+    _last_expiry = time.monotonic()
+    recorder = recording.process_recorder()
+    if UPLOAD_RETENTION_DAYS <= 0 or not recorder.records or not UPLOAD_DIR.is_dir():
+        return 0
+    marker = UPLOAD_DIR / ".retention-started"
+    if not marker.exists():
+        marker.touch()
+    cutoff = time.time() - UPLOAD_RETENTION_DAYS * 86400
+    if marker.stat().st_mtime > cutoff:
+        return 0
+    removed: list[Path] = []
+    with models_lock:
+        for path in UPLOAD_DIR.iterdir():
+            if path.suffix.lower() not in MODEL_SUFFIXES:
+                continue
+            try:
+                if path.stat().st_mtime > cutoff:
+                    continue
+                path.unlink()
+            except OSError as error:
+                _log(f"Could not expire upload {path.name}: {error}", force=True)
+                continue
+            removed.append(path.resolve())
+    if not removed:
+        return 0
+    for path in removed:
+        recorder.forget_file(path.name)
+    with uploaded_models_lock:
+        for paths in uploaded_models_by_session.values():
+            paths.difference_update(str(path) for path in removed)
+    with models_lock:
+        AVAILABLE_MODELS = _discover_models() or [DEFAULT_MODEL]
+        MODEL_NAME_LIST = [p.stem for p in AVAILABLE_MODELS]
+        for path in removed:
+            _forget_renderer(UPLOAD_DIR / path.name)
+    with quantized_render_cache_lock:
+        quantized_render_cache.clear()
+    with preview_payload_cache_lock:
+        preview_payload_cache.clear()
+    _announce_models_changed()
+    return len(removed)
+
+
 def _reconcile_uploads() -> dict[str, int]:
     """Make the upload directory and the ownership rows agree, at start-up.
 
@@ -2171,29 +2179,38 @@ def _reconcile_uploads() -> dict[str, int]:
     return result
 
 
+MAX_UPLOAD_TOTAL_BYTES = limits.env_int("MAX_UPLOAD_TOTAL_MB", 2048) * 1024 * 1024
+MAX_UPLOAD_FILES = limits.env_int("MAX_UPLOAD_FILES", 500)
+
+
+class UploadsFull(Exception):
+    """Keeping this upload would pass the quota."""
+
+
+def _uploads_over_quota() -> bool:
+    count = total = 0
+    for path in UPLOAD_DIR.iterdir():
+        if path.suffix.lower() in MODEL_SUFFIXES:
+            with contextlib.suppress(OSError):
+                total += path.stat().st_size
+                count += 1
+    return count > MAX_UPLOAD_FILES or total > MAX_UPLOAD_TOTAL_BYTES
+
+
 def _save_and_index_stl(
     save_fn: Callable[[Path], Any],
     requested_name: str,
     *,
     session_id: str | None = None,
     original_name: str | None = None,
-    public: bool = False,
 ) -> tuple[str, Path, int]:
     """Persist an uploaded STL/STEP file and refresh the in-memory model list.
 
-    ``save_fn(dest)`` writes the bytes to the chosen path (e.g. ``FileStorage.save``
-    or ``dest.write_bytes``). Shared by /upload and /ingest so both apply the
-    identical sanitisation, collision-rename, DB registration and cache
-    invalidation under the same locks.
-
-    ``public=True`` writes into MODEL_DIR instead of UPLOAD_DIR, making the file a
-    built-in visible to everyone. Only /ingest uses it: an ingested model has no
-    browser session to own it, so under the upload rules it would be visible to
-    nobody and the workshop flow would break. /ingest is slated for removal, and
-    this carve-out goes with it.
+    ``save_fn(dest)`` writes the bytes to the chosen path (e.g. ``FileStorage.save``).
 
     Returns ``(filename, dest_path, new_index)``. Raises ``ValueError`` for a
-    missing name or unsupported extension; save/registration errors propagate.
+    missing name or unsupported extension and ``UploadsFull`` past the quota;
+    save/registration errors propagate.
     """
     global AVAILABLE_MODELS, MODEL_NAME_LIST
 
@@ -2204,7 +2221,7 @@ def _save_and_index_stl(
     if suffix not in MODEL_SUFFIXES:
         raise ValueError(f"Unsupported file type '{suffix}'. Use .stl or .step")
 
-    target_dir = MODEL_DIR if public else UPLOAD_DIR
+    target_dir = UPLOAD_DIR
     # Uniqueness is checked on the stem across BOTH directories, not just on
     # whether the destination path is free. Models are addressed by stem on the
     # wire, and the client tells built-ins apart from uploads by stem too, so an
@@ -2224,7 +2241,9 @@ def _save_and_index_stl(
         if (
             dest.exists()
             or _stem_is_taken(Path(filename).stem)
-            or (recording.current().records and db.filename_has_live_owner(filename))
+            # The process's recorder, not the request's: a demo header must not
+            # skip the check and hand this upload to a name's old owner.
+            or (recording.process_recorder().records and db.filename_has_live_owner(filename))
         ):
             stem = Path(filename).stem
             filename = f"{stem}_{uuid.uuid4().hex[:8]}{suffix}"
@@ -2233,7 +2252,13 @@ def _save_and_index_stl(
         # now sees it taken. The real bytes overwrite this immediately below.
         dest.touch()
 
-    save_fn(dest)
+    try:
+        save_fn(dest)
+        if _uploads_over_quota():
+            raise UploadsFull()
+    except Exception:
+        dest.unlink(missing_ok=True)
+        raise
 
     if session_id:
         try:
@@ -2292,10 +2317,13 @@ def upload_model():
         )
     except ValueError as err:
         return jsonify({"status": "error", "message": str(err)}), 400
-    except Exception as error:
+    except UploadsFull:
         return jsonify(
-            {"status": "error", "message": f"Could not save file in '{UPLOAD_DIR}': {error}"}
-        ), 500
+            {"status": "error", "message": "The server has no room for more uploads. Try again later."}
+        ), 507
+    except Exception as error:
+        _log(f"Could not save upload in '{UPLOAD_DIR}': {error}", force=True)
+        return jsonify({"status": "error", "message": "Could not save the file."}), 500
 
     _register_uploaded_model(upload_session_id, dest)
 
@@ -2311,116 +2339,6 @@ def upload_model():
         # the next upload renumbers.
         "model_stem": Path(filename).stem,
         "new_model_index": new_index,
-    }), 200
-
-
-@app.route("/ingest", methods=["POST"])
-def ingest_model():
-    """Receive an STL from an external tool, store it, and return a URL that opens it
-    in the simplified /workshop viewer.
-
-    Body: multipart form-data with a ``file`` field, or a raw STL body (name via
-    ``?filename=`` / ``X-Filename``). The participant's first name is sent by the
-    calling tool as ``first_name`` (form field, query parameter or ``X-First-Name``
-    header). It is optional: when given, the model is stored under a workshop
-    participant (a unique user id keyed on the first name) so it can be retrieved at a
-    braille station and the participant's actions are logged; without one the ingest is
-    anonymous and the returned workshop_url opens the model directly.
-    """
-    # Only touch request.files when the body actually is multipart: merely
-    # accessing it makes Werkzeug parse the whole body as form data whenever
-    # Content-Type looks like a form (multipart *or* x-www-form-urlencoded),
-    # which drains the input stream. A raw-body caller that doesn't set an
-    # explicit octet-stream content type (many HTTP clients default raw
-    # POSTs to x-www-form-urlencoded) would then hit request.get_data()
-    # below on an already-empty stream and get a bogus "No STL provided".
-    is_multipart = (request.content_type or "").startswith("multipart/form-data")
-    upload = request.files.get("file") if is_multipart else None
-    if upload and upload.filename:
-        save_fn = upload.save
-        requested_name = upload.filename
-    else:
-        raw = request.get_data(cache=False)
-        if not raw:
-            return jsonify({"status": "error", "message": "No STL provided"}), 400
-        requested_name = (
-            request.args.get("filename") or request.headers.get("X-Filename") or "model.stl"
-        )
-
-        def save_fn(dest: Path) -> None:
-            dest.write_bytes(raw)
-
-    # The calling tool sends the participant's first name; we key the participant on it
-    # and give them a unique user id. Without a name the ingest is anonymous (single
-    # station: the returned workshop_url opens the model directly).
-    first_name = (
-        request.form.get("first_name")
-        or request.args.get("first_name")
-        or request.headers.get("X-First-Name")
-    )
-    normalized_name = _normalize_name(first_name)
-    user_id = _participant_for_name(normalized_name) if normalized_name else None
-
-    try:
-        filename, dest, new_index = _save_and_index_stl(
-            save_fn,
-            requested_name,
-            session_id=user_id,
-            original_name=requested_name,
-            # Ingested models stay public; see the `public` note on the helper.
-            public=True,
-        )
-    except ValueError as err:
-        return jsonify({"status": "error", "message": str(err)}), 400
-    except Exception as error:
-        return jsonify(
-            {"status": "error", "message": f"Could not save file in '{UPLOAD_DIR}': {error}"}
-        ), 500
-
-    stem = dest.stem
-    base = (os.getenv("PUBLIC_BASE_URL") or request.host_url).rstrip("/")
-    if normalized_name:
-        # Open via the participant so the viewer sets their session cookie and loads
-        # their latest model (this ingest); their in-app actions then log against them.
-        workshop_path = f"/workshop?name={quote(first_name.strip())}"
-    else:
-        workshop_path = f"/workshop?model={quote(stem)}"
-    workshop_url = f"{base}{workshop_path}"
-
-    # Single-station conveniences are opt-in so a shared braille station is never
-    # yanked away from the model it is currently showing. The host pop-up needs the
-    # client to ask (open=1) *and* the host to allow it (INGEST_OPEN_ON_HOST), so a
-    # remote caller cannot open windows on the server machine on its own.
-    if request.args.get("open") == "1" or request.args.get("open_here") == "1":
-        _push_sse({"load_model": stem})
-        if os.getenv("INGEST_OPEN_ON_HOST", "0") == "1":
-            try:
-                webbrowser.open(f"http://localhost:6969{workshop_path}", new=1)
-            except Exception as err:
-                _log(f"INGEST_OPEN_ON_HOST failed: {err}")
-
-    _log(
-        f"Model ingested: {filename} → index {new_index} "
-        f"(participant {normalized_name or 'anonymous'})",
-        force=True,
-    )
-
-    # A plain browser form navigation gets redirected straight into the pre-loaded
-    # viewer; fetch/XHR and other API clients get JSON.
-    accepts_html = "text/html" in request.headers.get("Accept", "")
-    is_xhr = request.headers.get("X-Requested-With") == "XMLHttpRequest"
-    if accepts_html and not is_xhr:
-        return redirect(workshop_url, code=302)
-
-    return jsonify({
-        "status": "success",
-        "filename": filename,
-        "model_stem": stem,
-        "new_model_index": new_index,
-        "first_name": first_name.strip() if first_name else None,
-        "user_id": user_id,
-        "workshop_url": workshop_url,
-        "workshop_entry_url": f"{base}/workshop",
     }), 200
 
 
@@ -2514,6 +2432,10 @@ def delete_model(filename: str):
     if not safe_name or safe_name != filename:
         return jsonify({"status": "error", "message": "Invalid filename"}), 400
 
+    # The null recorder would unlink the file and leave its ownership rows.
+    if not recording.current().records:
+        return jsonify({"status": "error", "message": "Not available in demo mode."}), 404
+
     if not db.session_owns_model(session_id, safe_name):
         return jsonify({"status": "error", "message": "Model not found or already deleted"}), 404
 
@@ -2522,7 +2444,7 @@ def delete_model(filename: str):
         if dest.exists():
             dest.unlink()
     except Exception as err:
-        return jsonify({"status": "error", "message": f"Could not remove file: {err}"}), 500
+        return jsonify({"status": "error", "message": limits.without_paths(f"Could not remove file: {err}")}), 500
 
     # Every row for the file, not only this session's, and every tab still
     # holding its path: either one left behind would claim the next upload of
@@ -2564,6 +2486,8 @@ def track_event():
             return jsonify(
                 {"status": "error", "message": "a tutorial event needs a known action and a lesson id"}
             ), 400
+    if event_data and len(json.dumps(event_data)) > limits.MAX_EVENT_DATA_BYTES:
+        return jsonify({"status": "error", "message": "event_data is too large"}), 413
     recording.current().page_event(session_id, event_type, event_data)
     return jsonify({"status": "success"}), 200
 
@@ -2603,6 +2527,9 @@ def sse_events():
     # into access logs (#243 review). The list comes from /get_data and /render,
     # which send the id in a header.
     initial: dict[str, Any] = {}
+    client = limits.client_key(request)
+    if not limits.STREAMS.take(client):
+        return jsonify({"status": "error", "message": "Too many open streams."}), 503
 
     def generate():
         client_queue = _queue_module.Queue(maxsize=20)
@@ -2622,7 +2549,7 @@ def sse_events():
                 if client_queue in _sse_clients:
                     _sse_clients.remove(client_queue)
 
-    return Response(
+    response = Response(
         stream_with_context(generate()),
         mimetype="text/event-stream",
         headers={
@@ -2631,6 +2558,9 @@ def sse_events():
             "Connection": "keep-alive",
         },
     )
+    # On close, not in generate(): a generator never started runs no finally.
+    response.call_on_close(lambda: limits.STREAMS.give_back(client))
+    return response
 
 
 @app.route("/get_data", methods=["GET"])
@@ -2638,6 +2568,8 @@ def get_data():
     # Every open viewer polls this, so a file added or removed behind the app's
     # back is noticed here even when nobody is rendering.
     _refresh_model_list_if_stale()
+    if time.monotonic() - _last_expiry >= _EXPIRY_INTERVAL:
+        _expire_uploads()
     with models_lock:
         payload = {
             "status": "success",
@@ -2666,7 +2598,9 @@ def render_export_source():
             merged_params.get("model", merged_params.get("current_model"))
         )
 
-        export_width = _coerce_positive_int(params.get("export_width", 1000), 1000)
+        export_width = min(
+            _coerce_positive_int(params.get("export_width", 1000), 1000), limits.MAX_IMAGE_PIXELS
+        )
 
         engine = get_or_create_renderer(export_stem)
 
@@ -2693,7 +2627,7 @@ def render_export_source():
         raise  # answered by _model_not_available: a 404, not a failed render
     except Exception as error:
         _log(f"Error rendering export source: {error}", force=True)
-        return jsonify({"status": "error", "message": str(error)}), 400
+        return jsonify({"status": "error", "message": limits.without_paths(str(error))}), 400
 
 
 @app.route("/render/preview", methods=["POST"])
@@ -2706,7 +2640,9 @@ def render_preview():
     try:
         _refresh_model_list_if_stale()
         merged_params, model_stem, is_pan_request, _fingerprint = _prepare_render_params(request.get_json(silent=True))
-        preview_width = _coerce_positive_int(merged_params.get("preview_width", 800), 800)
+        preview_width = min(
+            _coerce_positive_int(merged_params.get("preview_width", 800), 800), limits.MAX_IMAGE_PIXELS
+        )
         use_cache = (
             not is_pan_request
             and merged_params.get("print_view") is not True
@@ -2731,7 +2667,7 @@ def render_preview():
         raise  # answered by _model_not_available: a 404, not a failed render
     except Exception as error:
         _log(f"Error rendering preview: {error}", force=True)
-        return jsonify({"status": "error", "message": str(error)}), 400
+        return jsonify({"status": "error", "message": limits.without_paths(str(error))}), 400
 
 
 @app.route("/render/dotpad-hex", methods=["POST"])
@@ -2782,13 +2718,13 @@ def render_dotpad_hex():
         raise  # answered by _model_not_available: a 404, not a failed render
     except Exception as error:
         _log(f"Error rendering DotPad hex: {error}", force=True)
-        return jsonify({"status": "error", "message": str(error)}), 400
+        return jsonify({"status": "error", "message": limits.without_paths(str(error))}), 400
 
 
 @app.route("/static/js/<path:filename>", methods=["GET"])
 def serve_static_js(filename):
     """Serve JavaScript files from the static/js directory."""
-    response = send_file(REPO_ROOT / "static" / "js" / filename, mimetype="application/javascript")
+    response = send_from_directory(REPO_ROOT / "static" / "js", filename, mimetype="application/javascript")
     response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
     response.headers["Pragma"] = "no-cache"
     response.headers["Expires"] = "0"
@@ -2798,7 +2734,7 @@ def serve_static_js(filename):
 @app.route("/static/css/<path:filename>", methods=["GET"])
 def serve_static_css(filename):
     """Serve CSS files from the static/css directory."""
-    response = send_file(REPO_ROOT / "static" / "css" / filename, mimetype="text/css")
+    response = send_from_directory(REPO_ROOT / "static" / "css", filename, mimetype="text/css")
     response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
     response.headers["Pragma"] = "no-cache"
     response.headers["Expires"] = "0"
@@ -2836,6 +2772,7 @@ def main() -> int:
 
     db.init_db()
     if not DEMO_ONLY:
+        _expire_uploads()
         reconciled = _reconcile_uploads()
         if any(reconciled.values()):
             _log(

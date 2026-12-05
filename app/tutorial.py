@@ -53,6 +53,7 @@ from shapely.geometry.polygon import orient
 from trimesh.exchange.stl import load_stl
 
 from .braille_display import _pixels_to_braille_cells, _pixels_to_braille_cells_dotpad
+from .limits import without_paths
 
 # The renderer's own framing and cutting functions are imported where /locate
 # uses them rather than here. scripts/build_tutorial_mug.py imports the
@@ -329,7 +330,7 @@ def tutorial_test_pattern():
     try:
         width = int(data.get("width"))
         height = int(data.get("height"))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return jsonify({"status": "error", "message": "width and height must be whole numbers"}), 400
     # A braille cell is 2 pins wide and 4 tall, and both displays take whole
     # cells, so a size that is not whole cells describes no real display.
@@ -667,7 +668,9 @@ def tutorial_locate():
     except Exception as error:  # noqa: BLE001 - any failure is reported, not raised
         # Answered as JSON, as /render answers its own failures, so the lesson
         # can offer Skip rather than stall on a page it cannot parse.
-        return jsonify({"status": "error", "message": f"Could not locate the landmarks: {error}"}), 500
+        return jsonify(
+            {"status": "error", "message": f"Could not locate the landmarks: {without_paths(str(error))}"}
+        ), 500
 
     described: dict[str, Any] = {}
     for name in ("handle", "body"):

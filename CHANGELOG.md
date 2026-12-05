@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+#### Security
+*   Fixed several ways an anonymous visitor could read files from the server, publish content to other visitors, reach another browser's upload, or take the server down. Update any deployment.
+*   `/ingest`, `/ingest-test` and looking a workshop participant up by first name at `/workshop` are removed. A tool that sent models to `/ingest` no longer can.
+*   Under `docker-compose.yml` only the shipped models are public. Other files in the models directory are no longer listed.
+*   Uploads are deleted after 30 days and are refused once the server's quota is full. Print exports are off unless `CAD_A11Y_PRINT_EXPORT=1`.
+*   The braille log no longer records the caller's address or browser.
+
 #### Changed
 *   A study's CSV export calls the slice columns `slice_axis`, `slice_side` and `slice_percent`, which were `cut_axis`, `cut_side` and `cut_percent`. An analysis script that reads them by name needs the new names; a CSV already exported keeps the old ones. A study database with the old names is renamed on start-up, and a closed study's, which opens read-only, still exports its values under the new names.
 
