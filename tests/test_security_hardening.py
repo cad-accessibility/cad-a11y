@@ -362,3 +362,20 @@ def test_only_so_many_meshes_load_at_once(monkeypatch, tmp_path):
     for thread in threads:
         thread.join(10)
     assert most[0] == server.MAX_CONCURRENT_LOADS
+
+
+def test_study_tokens_in_a_header_are_rate_limited(client, monkeypatch):
+    monkeypatch.setitem(limits.RATE_LIMITS, "study_token_header", limits.RateLimiter(2, 10, 60))
+    codes = [
+        client.get("/studies/comparison-2026/control/config", headers={"X-Study-Token": "wrong"}).status_code
+        for _ in range(3)
+    ]
+    assert codes[-1] == 429 and 429 not in codes[:2], codes
+
+
+def test_a_deleted_name_can_be_used_again_at_the_file_limit(client, monkeypatch):
+    monkeypatch.setattr(server, "_upload_sources", {})
+    monkeypatch.setattr(server, "MAX_UPLOAD_CLIENT_FILES", 1)
+    name = _upload(client, "again.stl").get_json()["filename"]
+    (server.UPLOAD_DIR / name).unlink()
+    assert _upload(client, "again.stl").status_code == 200

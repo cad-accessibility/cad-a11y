@@ -1671,7 +1671,11 @@ def _bind_recorder_for_request():
 @app.before_request
 def _bound_the_request():
     """Rate limits, and a small body everywhere a file is not expected."""
-    limiter = limits.RATE_LIMITS.get(request.endpoint or "")
+    endpoint = request.endpoint or ""
+    limiter = limits.RATE_LIMITS.get(endpoint)
+    # The panel routes check the same token as sign-in does.
+    if limiter is None and endpoint.startswith("studies.") and request.headers.get("X-Study-Token"):
+        limiter = limits.RATE_LIMITS["study_token_header"]
     if limiter is not None:
         wait = limiter.wait_for(limits.client_key(request))
         if wait:
@@ -2244,7 +2248,9 @@ def _check_upload_quota(size: int, source: str) -> None:
                 held = path.stat().st_size
                 count += 1
                 total += held
-                if _upload_sources.get(path.name) == source:
+                # An empty file is a name just claimed, perhaps one a deleted
+                # upload of this address had.
+                if held and _upload_sources.get(path.name) == source:
                     from_source += held
                     files_from_source += 1
     if (

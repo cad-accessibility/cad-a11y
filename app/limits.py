@@ -135,6 +135,8 @@ RATE_LIMITS: dict[str, RateLimiter] = {
     "session_identify": RateLimiter(60, 3000, 600),
     "track_event": RateLimiter(600, 30000, 60),
     "studies.study_sign_in": RateLimiter(20, 1000, 60),
+    # Not an endpoint: any study request that brings its token in a header.
+    "study_token_header": RateLimiter(120, 3000, 60),
 }
 
 STREAMS = Slots(
