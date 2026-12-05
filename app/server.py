@@ -428,11 +428,39 @@ def _push_sse(data: dict) -> None:
             _sse_clients.remove(q)
 
 
+class _Discard(io.TextIOBase):
+    def write(self, text: str) -> int:
+        return len(text)
+
+
+_quiet_lock = threading.Lock()
+_quiet_depth = 0
+_quiet_saved: tuple[Any, Any] = (None, None)
+
+
+@contextlib.contextmanager
+def _quieted():
+    """sys.stdout and sys.stderr belong to the process, and loads and renders
+    overlap: the first in swaps them out and the last out puts them back.
+    contextlib's redirects, nested across threads, could leave them swapped."""
+    global _quiet_depth, _quiet_saved
+    with _quiet_lock:
+        if _quiet_depth == 0:
+            _quiet_saved = (sys.stdout, sys.stderr)
+            sys.stdout = sys.stderr = _Discard()
+        _quiet_depth += 1
+    try:
+        yield
+    finally:
+        with _quiet_lock:
+            _quiet_depth -= 1
+            if _quiet_depth == 0:
+                sys.stdout, sys.stderr = _quiet_saved
+
+
 def _renderer_stdio_guard():
-    if QUIET_MODE:
-        sink = io.StringIO()
-        return contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink)
-    return contextlib.nullcontext(), contextlib.nullcontext()
+    quiet = _quieted() if QUIET_MODE else contextlib.nullcontext()
+    return quiet, contextlib.nullcontext()
 
 
 # The extensions a model file can carry, compared case-insensitively everywhere
@@ -2093,12 +2121,19 @@ def _expire_uploads() -> int:
     if UPLOAD_RETENTION_DAYS <= 0 or not recorder.records or not UPLOAD_DIR.is_dir():
         return 0
     marker = UPLOAD_DIR / ".retention-started"
-    if not marker.exists():
-        marker.touch()
+    try:
+        if not marker.exists():
+            marker.touch()
+    except OSError as error:
+        # /health reports an unwritable volume; it must not stop the server.
+        _log(f"Upload expiry skipped: {error}", force=True)
+        return 0
     cutoff = time.time() - UPLOAD_RETENTION_DAYS * 86400
     if marker.stat().st_mtime > cutoff:
         return 0
     removed: list[Path] = []
+    # All under models_lock, where a new upload claims its name: freed any
+    # earlier, a name could be claimed and then lose its new owner here.
     with models_lock:
         for path in UPLOAD_DIR.iterdir():
             if path.suffix.lower() not in MODEL_SUFFIXES:
@@ -2106,23 +2141,22 @@ def _expire_uploads() -> int:
             try:
                 if path.stat().st_mtime > cutoff:
                     continue
+                resolved = path.resolve()
                 path.unlink()
             except OSError as error:
                 _log(f"Could not expire upload {path.name}: {error}", force=True)
                 continue
-            removed.append(path.resolve())
+            removed.append(path)
+            recorder.forget_file(path.name)
+            with uploaded_models_lock:
+                for paths in uploaded_models_by_session.values():
+                    paths.discard(str(resolved))
+            _forget_renderer(path)
+        if removed:
+            AVAILABLE_MODELS = _discover_models() or [DEFAULT_MODEL]
+            MODEL_NAME_LIST = [p.stem for p in AVAILABLE_MODELS]
     if not removed:
         return 0
-    for path in removed:
-        recorder.forget_file(path.name)
-    with uploaded_models_lock:
-        for paths in uploaded_models_by_session.values():
-            paths.difference_update(str(path) for path in removed)
-    with models_lock:
-        AVAILABLE_MODELS = _discover_models() or [DEFAULT_MODEL]
-        MODEL_NAME_LIST = [p.stem for p in AVAILABLE_MODELS]
-        for path in removed:
-            _forget_renderer(UPLOAD_DIR / path.name)
     with quantized_render_cache_lock:
         quantized_render_cache.clear()
     with preview_payload_cache_lock:
@@ -2181,20 +2215,36 @@ def _reconcile_uploads() -> dict[str, int]:
 
 MAX_UPLOAD_TOTAL_BYTES = limits.env_int("MAX_UPLOAD_TOTAL_MB", 2048) * 1024 * 1024
 MAX_UPLOAD_FILES = limits.env_int("MAX_UPLOAD_FILES", 500)
+# What one address may have stored, so that one caller cannot fill the quota.
+MAX_UPLOAD_CLIENT_BYTES = limits.env_int("MAX_UPLOAD_CLIENT_MB", 400) * 1024 * 1024
+# Which address sent each upload. In memory: a restart starts every address anew.
+_upload_sources: dict[str, str] = {}
+# One upload is weighed and written at a time, so two cannot both take the last room.
+_upload_quota_lock = threading.Lock()
 
 
 class UploadsFull(Exception):
     """Keeping this upload would pass the quota."""
 
 
-def _uploads_over_quota() -> bool:
-    count = total = 0
+def _check_upload_quota(size: int, source: str) -> None:
+    """Raise UploadsFull if size more bytes from source would pass a limit.
+    The name being claimed is already on disk, empty."""
+    count = total = from_source = 0
     for path in UPLOAD_DIR.iterdir():
         if path.suffix.lower() in MODEL_SUFFIXES:
             with contextlib.suppress(OSError):
-                total += path.stat().st_size
+                held = path.stat().st_size
                 count += 1
-    return count > MAX_UPLOAD_FILES or total > MAX_UPLOAD_TOTAL_BYTES
+                total += held
+                if _upload_sources.get(path.name) == source:
+                    from_source += held
+    if (
+        count > MAX_UPLOAD_FILES
+        or total + size > MAX_UPLOAD_TOTAL_BYTES
+        or from_source + size > MAX_UPLOAD_CLIENT_BYTES
+    ):
+        raise UploadsFull()
 
 
 def _save_and_index_stl(
@@ -2203,6 +2253,8 @@ def _save_and_index_stl(
     *,
     session_id: str | None = None,
     original_name: str | None = None,
+    size: int,
+    source: str,
 ) -> tuple[str, Path, int]:
     """Persist an uploaded STL/STEP file and refresh the in-memory model list.
 
@@ -2253,9 +2305,10 @@ def _save_and_index_stl(
         dest.touch()
 
     try:
-        save_fn(dest)
-        if _uploads_over_quota():
-            raise UploadsFull()
+        with _upload_quota_lock:
+            _check_upload_quota(size, source)
+            save_fn(dest)
+            _upload_sources[filename] = source
     except Exception:
         dest.unlink(missing_ok=True)
         raise
@@ -2308,12 +2361,17 @@ def upload_model():
     )
     cookie_sid = _validate_session_cookie(request.cookies.get(_SESSION_COOKIE))
 
+    size = file.stream.seek(0, os.SEEK_END)
+    file.stream.seek(0)
+
     try:
         filename, dest, new_index = _save_and_index_stl(
             file.save,
             file.filename,
             session_id=cookie_sid,
             original_name=file.filename,
+            size=size,
+            source=limits.client_key(request),
         )
     except ValueError as err:
         return jsonify({"status": "error", "message": str(err)}), 400

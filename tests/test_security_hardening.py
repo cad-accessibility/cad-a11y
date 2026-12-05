@@ -256,3 +256,76 @@ def test_one_address_cannot_lock_everyone_out_of_usage(client, monkeypatch):
     assert client.get("/usage", headers=right, environ_base=attacker).status_code == 429
     assert client.get("/usage", headers=right, environ_base={"REMOTE_ADDR": "9.9.9.9"}).status_code == 200
     usage_routes._failures.clear()
+
+
+def test_many_addresses_do_not_lock_the_owner_out_of_usage(client, monkeypatch):
+    from app import usage_routes
+    from app.studies import tokens
+
+    monkeypatch.setenv(usage_routes.HASH_ENV, "set")
+    monkeypatch.setattr(tokens, "is_well_formed", lambda value: True)
+    monkeypatch.setattr(tokens, "verify", lambda password, expected: password == "right")
+    usage_routes._failures.clear()
+    for n in range(20):
+        for _ in range(usage_routes.FAILURE_LIMIT):
+            client.get("/usage", headers={"Authorization": "Basic dTp3cm9uZw=="},
+                       environ_base={"REMOTE_ADDR": f"8.8.{n}.8"})
+    reply = client.get("/usage", headers={"Authorization": "Basic dTpyaWdodA=="},
+                       environ_base={"REMOTE_ADDR": "9.9.9.9"})
+    assert reply.status_code == 200
+    usage_routes._failures.clear()
+
+
+def test_an_ipv6_caller_is_counted_by_its_64():
+    keys = set()
+    for address in ("2001:db8::1", "2001:db8::ffff:2"):
+        with flask_app.test_request_context(environ_base={"REMOTE_ADDR": address}):
+            keys.add(limits.client_key(server.request))
+    assert keys == {"2001:db8::/64"}
+
+
+def test_one_address_cannot_use_up_everyone_elses_room(client, monkeypatch):
+    monkeypatch.setattr(server, "_upload_sources", {})
+    monkeypatch.setattr(server, "MAX_UPLOAD_CLIENT_BYTES", 2 * len(STL))
+    codes = [_upload(client, f"mine{n}.stl").status_code for n in range(3)]
+    assert codes == [200, 200, 507]
+    other = client.post(
+        "/upload",
+        data={"file": (io.BytesIO(STL), "theirs.stl")},
+        content_type="multipart/form-data",
+        environ_base={"REMOTE_ADDR": "9.9.9.9"},
+    )
+    assert other.status_code == 200
+
+
+def test_a_chunked_body_is_held_to_the_same_cap(client, monkeypatch):
+    seen = []
+    monkeypatch.setattr(server.recording.current(), "page_event", lambda *a: seen.append(a))
+    body = b'{"event_type": "export", "pad": "' + b"a" * limits.MAX_JSON_BYTES + b'"}'
+    reply = client.post(
+        "/events/track",
+        input_stream=io.BytesIO(body),
+        content_type="application/json",
+        headers={"Transfer-Encoding": "chunked"},
+        environ_overrides={"wsgi.input_terminated": True},
+    )
+    assert reply.status_code in (400, 413) and not seen
+
+
+def test_overlapping_quiet_sections_restore_the_streams(monkeypatch):
+    import sys
+
+    monkeypatch.setattr(server, "QUIET_MODE", True)
+    before = (sys.stdout, sys.stderr)
+    first, second = server._quieted(), server._quieted()
+    first.__enter__()
+    second.__enter__()
+    first.__exit__(None, None, None)
+    assert sys.stdout is not before[0]
+    second.__exit__(None, None, None)
+    assert (sys.stdout, sys.stderr) == before
+
+
+def test_viewers_cannot_use_up_a_studys_streams(monkeypatch):
+    monkeypatch.setattr(limits.STREAMS, "total", 0)
+    assert limits.STUDY_STREAMS.take("a")

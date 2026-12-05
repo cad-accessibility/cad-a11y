@@ -200,7 +200,7 @@ bash scripts/verify_deploy_state.sh
 
 It is read-only and checks the things that have actually broken here before: the container is running and healthy, all five volumes exist, every data directory is writable by the container user, the app can open its database, and uploads are being stored separately from the models that ship with the app. It prints OK or FAIL per check and exits non-zero if any failed.
 
-If it reports more files in the model directory than the image ships, those are left over from before uploads were separated and are visible to every visitor. See the README section on where models are stored.
+If it reports more files in the model directory than the image ships, those are left over from before uploads were separated, or from the removed `/ingest`. `docker-compose.yml` keeps them out of the model list. See the README section on where models are stored.
 
 ## Compose configuration reference
 

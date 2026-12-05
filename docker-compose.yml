@@ -32,6 +32,7 @@ services:
       # Limits on uploads; .env.example says what each does.
       UPLOAD_RETENTION_DAYS: "${UPLOAD_RETENTION_DAYS:-30}"
       MAX_UPLOAD_TOTAL_MB: "${MAX_UPLOAD_TOTAL_MB:-2048}"
+      MAX_UPLOAD_CLIENT_MB: "${MAX_UPLOAD_CLIENT_MB:-400}"
       # The release or commit being deployed, recorded with every study
       # session. scripts/docker_compose_build.sh sets it from the pipeline; the
       # image has no .git to ask.

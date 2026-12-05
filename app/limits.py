@@ -43,7 +43,8 @@ def client_key(request) -> str:
     Behind the proxy every connection comes from a private address, and the
     proxy appends the real one to X-Forwarded-For, so the last entry is the
     one the caller cannot choose. A connection from a public address is its
-    own key whatever headers it sends.
+    own key whatever headers it sends. An IPv6 caller is its /64, which one
+    machine has all of.
     """
     address = request.remote_addr or ""
     forwarded = request.headers.get("X-Forwarded-For", "")
@@ -54,7 +55,13 @@ def client_key(request) -> str:
             behind_proxy = False
         if behind_proxy:
             address = forwarded.rsplit(",", 1)[-1].strip() or address
-    return address[:64]
+    try:
+        parsed = ipaddress.ip_address(address)
+    except ValueError:
+        return address[:64]
+    if parsed.version == 6 and not parsed.ipv4_mapped:
+        return str(ipaddress.ip_network((parsed.packed[:8] + bytes(8), 64)))
+    return str(parsed)
 
 
 class RateLimiter:
@@ -123,20 +130,25 @@ class Slots:
 # per address are generous.
 RATE_LIMITS: dict[str, RateLimiter] = {
     "upload_model": RateLimiter(60, 300, 600),
-    "session_identify": RateLimiter(60, 300, 600),
-    "track_event": RateLimiter(600, 3000, 60),
-    "studies.study_sign_in": RateLimiter(20, 100, 60),
+    # Totals far above real use: one a few addresses could reach would let
+    # them lock everybody else out.
+    "session_identify": RateLimiter(60, 3000, 600),
+    "track_event": RateLimiter(600, 30000, 60),
+    "studies.study_sign_in": RateLimiter(20, 1000, 60),
 }
 
 STREAMS = Slots(
     env_int("MAX_STREAMS_PER_CLIENT", 60), env_int("MAX_STREAMS", 300)
 )
+# A study's own, so open viewers cannot use up what a live session needs.
+STUDY_STREAMS = Slots(20, 100)
 
 
 def reset() -> None:
     for limiter in RATE_LIMITS.values():
         limiter.clear()
     STREAMS.clear()
+    STUDY_STREAMS.clear()
 
 
 # An absolute path, up to and including its last slash.

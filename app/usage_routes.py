@@ -10,8 +10,7 @@ sign-in page, cookie or session to build, and the prompt is one screen readers
 already know. The username is ignored. The check is ``tokens.verify``, the one
 the study panels use, with its cache of passwords that have verified and its
 limit on how many checks run at once. After ``FAILURE_LIMIT`` wrong passwords
-from one address within ``FAILURE_WINDOW`` seconds, or ``TOTAL_FAILURE_LIMIT``
-from all of them, every password from there is refused with 429 until the
+from one address within ``FAILURE_WINDOW`` seconds, every password from there is refused with 429 until the
 oldest is that old, so guessing runs at that rate and costs no scrypt.
 
 Not registered on a demo station, and every path in ``usage_bp`` is closed to
@@ -48,14 +47,13 @@ _HEADERS = {
 }
 
 FAILURE_LIMIT = 10
-# From every address together, so forged addresses do not buy unlimited guesses.
-TOTAL_FAILURE_LIMIT = 100
 FAILURE_WINDOW = 60
 
 usage_bp = Blueprint("usage", __name__)
 
 _now: Callable[[], float] = time.monotonic
-# By caller's address, so one guesser cannot lock everybody else out.
+# By caller's address, so guessers cannot lock the owner out. What they can try
+# between them is still held down by tokens.verify's limit on checks at once.
 _failures: dict[str, deque[float]] = {}
 _failures_lock = threading.Lock()
 
@@ -101,10 +99,8 @@ def _require_password():
                 if not times:
                     del _failures[key]
             mine = _failures.get(client, ())
-            everyone = [t for times in _failures.values() for t in times]
-            full = mine if len(mine) >= FAILURE_LIMIT else everyone if len(everyone) >= TOTAL_FAILURE_LIMIT else None
-            if full:
-                wait = FAILURE_WINDOW - (_now() - min(full))
+            if len(mine) >= FAILURE_LIMIT:
+                wait = FAILURE_WINDOW - (_now() - mine[0])
                 return Response(
                     "Too many wrong passwords. Try again later.\n",
                     429,

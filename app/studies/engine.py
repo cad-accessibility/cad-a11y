@@ -1468,7 +1468,7 @@ def _stream(runtime: StudyRuntime, role: str, session: dict[str, Any] | None) ->
     """
     session_id = int(session["id"]) if session else None
     client = limits.client_key(request)
-    if not limits.STREAMS.take(client):
+    if not limits.STUDY_STREAMS.take(client):
         return jsonify({"status": "error", "message": "Too many open streams."}), 503
 
     def generate():
@@ -1502,7 +1502,7 @@ def _stream(runtime: StudyRuntime, role: str, session: dict[str, Any] | None) ->
             "Connection": "keep-alive",
         },
     )
-    response.call_on_close(lambda: limits.STREAMS.give_back(client))
+    response.call_on_close(lambda: limits.STUDY_STREAMS.give_back(client))
     return response
 
 
