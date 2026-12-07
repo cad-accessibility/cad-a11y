@@ -2730,27 +2730,13 @@ const CHECKS = {
     }
     syncDialogSection();
 
-    // Escape exits while focus is in the tutorial: people pressed it to leave a
-    // panel that opened by itself and got only "Focus cleared". Capture phase,
-    // so the viewer's own Escape does not also run. Not under a dialog, which
-    // Escape closes, nor in Key help, which describes Escape instead. The Exit
-    // button stays, since a screen reader in focus mode keeps Escape for itself.
-    window.addEventListener('keydown', function (e) {
-        if (e.key !== 'Escape' || runner.view === 'idle') return;
-        if (!region.contains(document.activeElement)) return;
-        if (document.querySelector('dialog[open]') || cadTutorial.keyHelpActive) return;
-        if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        exitTutorial();
-    }, true);
-
     // N, B, C and M while a lesson is showing. Not in any form control but a
     // button: a focused list takes letters to jump to an option, and the last lesson
     // asks for the model list, where N, B and C used to go to the tutorial
     // instead (#245 review). Not under a dialog, not with Ctrl, Alt or Cmd, and
     // not when single-key shortcuts are off, as for the viewer's own keys
-    // (viewer.js). The buttons always work; Escape is handled above.
+    // (viewer.js). The buttons always work, and there is no Escape binding:
+    // screen readers take Escape.
     document.addEventListener('keydown', function (e) {
         if (runner.view !== 'lesson') return;
         const target = e.target;
