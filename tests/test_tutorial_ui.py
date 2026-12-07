@@ -208,6 +208,22 @@ class TestRegion:
         js = _js()
         assert "exitBtn.hidden" not in js and "menuExitBtn.hidden" not in js
 
+    def test_escape_exits_from_inside_the_tutorial(self):
+        """People found the tutorial hard to leave: Escape, the usual way out of
+        a panel that opened by itself, only cleared focus. It exits while focus
+        is in the region, in the capture phase so the viewer's own Escape does
+        not also run, and never under a dialog (Escape closes that) or in Key
+        help (which describes Escape instead)."""
+        js = _js()
+        start = js.index("if (e.key !== 'Escape'")
+        handler = js[js.rindex("window.addEventListener('keydown'", 0, start):js.index("}, true);", start)]
+        assert "runner.view === 'idle'" in handler
+        assert "region.contains(document.activeElement)" in handler
+        assert "document.querySelector('dialog[open]')" in handler
+        assert "cadTutorial.keyHelpActive" in handler
+        assert "e.stopImmediatePropagation();" in handler
+        assert "exitTutorial();" in handler
+
     def test_key_help_is_a_toggle_and_keys_help_a_disclosure(self):
         by_id = _by_id(_region_markup())
         assert by_id["tutorial-keyhelp-btn"]["attrs"].get("aria-pressed") == "false"

@@ -178,7 +178,7 @@ KEYS: dict[str, dict[str, Any]] = {
     # Help and the rest.
     "shortcuts": _k("H", "h", "opens the list of keyboard shortcuts"),
     "shortcuts_question": _k("Question mark", "?", "opens the list of keyboard shortcuts"),
-    "escape": _k("Escape", "escape", "closes a dialog; anywhere else, clears focus"),
+    "escape": _k("Escape", "escape", "closes a dialog; in the tutorial, exits it; anywhere else, clears focus"),
     # The cursor lives only on the displays. The DotPad moves it with two
     # function keys and the two panning keys; one tap moves 1 pin, two quick taps
     # 5 and three 12. No lesson teaches it while it has nothing to do (#245
