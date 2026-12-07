@@ -218,6 +218,7 @@ class TestRegion:
         start = js.index("if (e.key !== 'Escape'")
         handler = js[js.rindex("window.addEventListener('keydown'", 0, start):js.index("}, true);", start)]
         assert "runner.view === 'idle'" in handler
+        assert "e.repeat" in handler
         assert "region.contains(document.activeElement)" in handler
         assert "document.querySelector('dialog[open]')" in handler
         assert "cadTutorial.keyHelpActive" in handler

@@ -2736,7 +2736,8 @@ const CHECKS = {
     // Escape closes, nor in Key help, which describes Escape instead. The Exit
     // button stays, since a screen reader in focus mode keeps Escape for itself.
     window.addEventListener('keydown', function (e) {
-        if (e.key !== 'Escape' || runner.view === 'idle') return;
+        // A held Escape that just closed a dialog must not also exit.
+        if (e.key !== 'Escape' || e.repeat || runner.view === 'idle') return;
         if (!region.contains(document.activeElement)) return;
         if (document.querySelector('dialog[open]') || cadTutorial.keyHelpActive) return;
         if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
