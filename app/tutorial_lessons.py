@@ -1166,8 +1166,8 @@ LESSONS: list[dict[str, Any]] = [
                 "heading. Help, in the main menu, opens the same list. Press "
                 "{key:shortcuts} now. When you are ready, press {key:escape} or choose "
                 "Close to come back.",
-                sr="Press {key:shortcuts} to open the list of keyboard shortcuts, then {key:escape} "
-                   "or Close to come back.",
+                sr="Press {key:shortcuts}, or choose Help in the main menu, to open the list of "
+                   "keyboard shortcuts, then {key:escape} or Close to come back.",
                 braille="Open and close help",
                 page=True,
                 check=_ui("shortcuts-dialog", "close"),
