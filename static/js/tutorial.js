@@ -1214,8 +1214,16 @@ const CHECKS = {
         syncDialogSection();
     }
 
+    // Our own close() calls, so the close listener below can tell them from
+    // the browser's (Escape), whose event may arrive after a lesson render has
+    // already reopened the dialog.
+    let ownCloses = 0;
+
     function hideRegion() {
-        region.close();
+        if (region.open) {
+            ownCloses += 1;
+            region.close();
+        }
         clearRegionMessages();
         cadTutorial.running = false;
         syncDialogSection();
@@ -1233,12 +1241,21 @@ const CHECKS = {
      * that uses the page behind it. Called once the view's words are current,
      * since opening it moves focus to the heading. */
     function placeRegion() {
-        // Under Shortcuts or Settings it waits for their close (handleEvent),
-        // or the modal tutorial would open on top of them.
-        if (document.querySelector('dialog[open]:not(#tutorial-region)')) return;
+        // Under Shortcuts, Settings or the consent dialog it waits for that
+        // dialog's close, or the modal tutorial would open on top of it.
+        const other = document.querySelector('dialog[open]:not(#tutorial-region)');
+        if (other) {
+            other.addEventListener('close', () => {
+                if (cadTutorial.running) placeRegion();
+            }, { once: true });
+            return;
+        }
         const wantsPage = runner.view === 'lesson' && runner.phase === 'step' && Boolean(currentStep()?.page);
         if (region.open && region.matches(':modal') !== wantsPage) return;
-        if (region.open) region.close();
+        if (region.open) {
+            ownCloses += 1;
+            region.close();
+        }
         if (wantsPage) {
             clearRegionMessages();
             region.show();
@@ -2161,12 +2178,8 @@ const CHECKS = {
     }
 
     function handleEvent(ev) {
-        // A dialog closing frees the announcement field; say what waited, and
-        // put the tutorial back in the mode its step wants.
-        if (ev.type === 'ui_action' && ev.data.action === 'close') {
-            if (cadTutorial.running) placeRegion();
-            flushSpeech();
-        }
+        // A dialog closing frees the announcement field; say what waited.
+        if (ev.type === 'ui_action' && ev.data.action === 'close') flushSpeech();
         if (runner.view !== 'lesson') return;
         // A lesson waiting for a display starts as soon as one connects, from
         // the tutorial or from the main menu's Connect button.
@@ -2707,10 +2720,14 @@ const CHECKS = {
     el.menuExitBtn.addEventListener('click', exitTutorial);
     // Escape closes the modal dialog the browser's way, and that leaves the
     // tutorial as Exit does. The close event, since Chromium can skip the one
-    // before it without a user activation. Our own closes do not get here: a
-    // mode switch has reopened the dialog by now, and closeRegion() is idle.
+    // before it without a user activation. Our own closes are counted and
+    // skipped (ownCloses), whatever has reopened the dialog since.
     region.addEventListener('close', () => {
-        if (region.open || runner.view === 'idle') return;
+        if (ownCloses > 0) {
+            ownCloses -= 1;
+            return;
+        }
+        if (runner.view === 'idle') return;
         exitTutorial();
     });
     el.keyHelpBtn.addEventListener('click', () => setKeyHelp(!cadTutorial.keyHelpActive));

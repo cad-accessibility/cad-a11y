@@ -259,15 +259,31 @@ class TestDialog:
 
     def test_a_native_dismissal_exits_the_tutorial_and_escape_is_not_bound(self):
         """Escape is the browser's, as on Settings. The close event rather than
-        cancel, which Chromium can skip without a user activation. A mode switch
-        has reopened the dialog by then, and our own exits are already idle."""
+        cancel, which Chromium can skip without a user activation. Every close()
+        of our own is counted, so any other close exits, even one a lesson
+        render has already reopened the dialog after."""
         js = _js()
         listener = js[js.index("region.addEventListener('close'"):]
         listener = listener[:listener.index("});")]
-        assert "if (region.open || runner.view === 'idle') return;" in listener
+        assert "if (ownCloses > 0) {" in listener and "ownCloses -= 1;" in listener
+        assert "if (runner.view === 'idle') return;" in listener
+        assert "region.open" not in listener
         assert "exitTutorial();" in listener
+        for name in ("function hideRegion(", "function placeRegion("):
+            body = _function(js, name)
+            assert "ownCloses += 1;" in body
+            assert body.index("ownCloses += 1;") < body.index("region.close();")
         assert "'cancel'" not in js
         assert not re.search(r"""[!=]==?\s*['"]escape['"]|case\s+['"]escape['"]""", js, re.IGNORECASE)
+
+    def test_under_another_dialog_it_waits_for_that_dialogs_close(self):
+        """Shortcuts, Settings or the consent dialog: the tutorial does not open
+        or turn modal over them, and comes back on their own close event, which
+        the consent dialog sends though it reports no ui_action."""
+        place = _function(_js(), "function placeRegion(")
+        wait = place[:place.index("const wantsPage")]
+        assert "document.querySelector('dialog[open]:not(#tutorial-region)')" in wait
+        assert "addEventListener('close'" in wait and "{ once: true }" in wait
 
     def test_speech_waits_only_for_another_dialog(self):
         flush = _function(_js(), "function flushSpeech(")

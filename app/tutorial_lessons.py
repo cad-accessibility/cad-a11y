@@ -1169,6 +1169,7 @@ LESSONS: list[dict[str, Any]] = [
                 sr="Press {key:shortcuts} to open the list of keyboard shortcuts, then {key:escape} "
                    "or Close to come back.",
                 braille="Open and close help",
+                page=True,
                 check=_ui("shortcuts-dialog", "close"),
                 done="You are back from the shortcuts list.",
                 hints=(

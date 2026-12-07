@@ -816,6 +816,7 @@ def test_exactly_the_steps_that_use_the_page_release_it():
     assert {(lesson["id"], step["id"]) for lesson, step in _steps() if step["page"]} == {
         ("before_you_start", "keys_reach"),
         ("connect", "connect"),
+        ("help_and_settings", "shortcuts"),
         ("help_and_settings", "page_headings"),
         ("your_own_model", "pick_model"),
         ("your_own_model", "upload"),
