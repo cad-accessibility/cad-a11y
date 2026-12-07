@@ -1703,9 +1703,14 @@ function refreshStatusBar() {
     if (sbModel) sbModel.textContent = modelLabel();
 }
 
-/** Write the message into the message window for the given politeness tier. */
+/** Write the message into the message window for the given politeness tier.
+ * A modal tutorial makes the page's pair inert, so it has a pair of its own. */
 function updateMessageWindow(message, politeness = 'polite') {
-    const field = politeness === 'assertive' ? announcementWindow : announcementWindowPolite;
+    let field = politeness === 'assertive' ? announcementWindow : announcementWindowPolite;
+    if (document.querySelector('#tutorial-region:modal')) {
+        field = document.getElementById(politeness === 'assertive'
+            ? 'tutorial-announcement-window' : 'tutorial-announcement-window-polite');
+    }
     if (field) field.textContent = message;
 }
 
@@ -4325,8 +4330,8 @@ document.addEventListener('keydown', function(e) {
 
     // A modal dialog (shortcuts help, session consent) makes the rest of the page
     // inert — Escape and Tab must stay scoped to it, not also fire a background
-    // shortcut underneath.
-    if (document.querySelector('dialog[open]')) {
+    // shortcut underneath. Not the tutorial's: its lessons are about these keys.
+    if (document.querySelector('dialog[open]:not(#tutorial-region)')) {
         return;
     }
 
@@ -4346,6 +4351,9 @@ document.addEventListener('keydown', function(e) {
         code === 'Digit5' || code === 'Numpad5' ? '5' :
         key
     );
+    // Escape closes the modal tutorial the browser's way, so it is left alone:
+    // neither Key help nor the 'escape' case may preventDefault it.
+    if (key === 'escape' && document.querySelector('#tutorial-region:modal')) return;
     const supportedShortcuts = new Set([
         'arrowup', 'arrowdown', 'pageup', 'pagedown', 'home', 'end',
          '2', '3', 'q', 'e',
@@ -4784,7 +4792,7 @@ function focusTopOfPage() {
         // its current lesson, not the page title above the menu. Looked up in the
         // frame rather than before it, so a tutorial that opened in between keeps
         // the focus it gave its own heading.
-        const tutorialHeading = document.querySelector('#tutorial-region:not([hidden]) h2');
+        const tutorialHeading = document.querySelector('#tutorial-region[open] #tutorial-heading');
         const pageTitle = tutorialHeading || document.getElementById('page-title');
         if (!pageTitle) {
             return;

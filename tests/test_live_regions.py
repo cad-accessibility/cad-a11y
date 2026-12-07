@@ -1,7 +1,8 @@
 """Guardrails on the screen-reader live-region structure in the viewer markup.
 
-The announcement layer has exactly two message windows, and nothing else
-should be a live region beyond the small set declared in
+The announcement layer has exactly two message windows, plus a second pair
+inside the tutorial's dialog for while it is modal and the page's pair is inert.
+Nothing else should be a live region beyond the small set declared in
 EXPECTED_LIVE_ELEMENTS below:
 
   * #announcement-window: role="alert" (implies aria-live="assertive"), with
@@ -43,6 +44,10 @@ EXPECTED_LIVE_ELEMENTS = {
     # a reader who is mid-sentence hears it there rather than twice here.
     "demo-banner": {"aria-live": None, "role": "status"},
     "announcement-window-polite": {"aria-live": None, "role": "status"},
+    # The same pair inside the tutorial's <dialog>: viewer.js writes here instead
+    # while that dialog is modal, so only one pair is ever written to.
+    "tutorial-announcement-window": {"aria-live": None, "role": "alert"},
+    "tutorial-announcement-window-polite": {"aria-live": None, "role": "status"},
     # Inline form-validation error in the session-consent dialog — unrelated to
     # the announcement layer, hidden until the email field actually fails to
     # validate.
@@ -157,6 +162,17 @@ def test_polite_window_carries_no_explicit_aria_live():
         '#announcement-window-polite combines role="status" with an explicit '
         "aria-live attribute; role already implies polite."
     )
+
+
+def test_tutorial_windows_mirror_the_page_pair():
+    """A modal dialog makes the page's pair inert, so these stand in for it."""
+    by_id = _by_id()
+    for suffix, role in (("", "alert"), ("-polite", "status")):
+        el = by_id.get(f"tutorial-announcement-window{suffix}")
+        assert el is not None, f"missing #tutorial-announcement-window{suffix}"
+        assert el["role"] == role
+        assert el["aria-atomic"] == "true"
+        assert el["aria-live"] is None
 
 
 def test_no_status_panel_combines_aria_live_with_status_or_alert_role():

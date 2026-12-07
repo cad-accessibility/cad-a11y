@@ -220,30 +220,31 @@
             </section>
 
             <!--
-                TUTORIAL REGION -- the first-run tutorial, driven by
+                TUTORIAL DIALOG -- the first-run tutorial, driven by
                 static/js/tutorial.js. It opens by itself on a first visit to
                 /viewer and from the Tutorial button in the main menu; it never
                 appears on a study's pages or in the simplified workshop viewer (see
                 TUTORIAL_ROUTES in tutorial.js, and viewer.css).
 
-                Right after the study region, so it is the first thing in main
-                and the skip link lands on it. A region rather than a dialog: the
-                viewer ignores every key while a dialog is open, and the lessons
-                are about those keys.
+                A native dialog, so Escape closes it the browser's way, as it does
+                Settings. tutorial.js opens it with showModal(), except on a step
+                that uses the page, where show() leaves it here in the page: right
+                after the study region, the first thing in main, where the skip
+                link lands. The viewer's keys keep working under it (viewer.js).
 
-                Nothing in here is a live region. A step change is said once,
-                through the shared polite announcement window, and the text here
-                stays put to be read on demand, like the study region above. The
-                "Last thing said" line is plain text for the same reason: it keeps
-                the last thing the viewer or the tutorial said, for anyone who
-                missed it, and lesson 1 says so. Every answer is a button, never a
-                radio, so one press answers.
+                A step change is said once, and the text here stays put to be read
+                on demand, like the study region above. The only live regions are
+                the two message windows at the end, which stand in for the page's
+                pair while this is modal and that pair is inert. The "Last thing
+                said" line is plain text: it keeps the last thing the viewer or the
+                tutorial said, for anyone who missed it, and lesson 1 says so.
+                Every answer is a button, never a radio, so one press answers.
             -->
             <!-- Two headings, so heading navigation finds the tutorial and says where
                  you are in it, the same way on every step (Josh's alpha review): the
                  h2 is always "Tutorial", and the h3 under it, where focus goes, names
                  the lesson and the step, or the lesson list. -->
-            <section id="tutorial-region" class="study-region tutorial-region" aria-labelledby="tutorial-title" hidden>
+            <dialog id="tutorial-region" class="study-region tutorial-region" aria-labelledby="tutorial-title">
                 <h2 id="tutorial-title">Tutorial</h2>
                 <h3 id="tutorial-heading" tabindex="-1">Lessons</h3>
 
@@ -302,7 +303,12 @@
                         <a href="/tutorial/prints.zip" download>Printable tutorial mug and slice plaques (zip file)</a>
                     </p>
                 </div>
-            </section>
+
+                <!-- Written instead of the page's pair while this dialog is modal
+                     (updateMessageWindow in viewer.js). -->
+                <div id="tutorial-announcement-window" class="sr-only" role="alert" aria-atomic="true"></div>
+                <div id="tutorial-announcement-window-polite" class="sr-only" role="status" aria-atomic="true"></div>
+            </dialog>
 
             <div class="layout">
                 <!-- LEFT COLUMN: controls (braille reading order: most-used first) -->
