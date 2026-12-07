@@ -158,7 +158,11 @@ class TestStudyRegionMarkup:
         html = VIEWER_HTML.read_text(encoding="utf-8")
         region = html[html.index('id="study-region"'):html.index('<div class="layout">')]
         join_form = region[region.index('id="study-join-form"'):region.index("</form>")]
-        during_session = region.replace(join_form, "")
+        # The tutorial's dialog sits in this stretch of the page and has message
+        # windows of its own; it never opens in a session (test_tutorial_ui.py).
+        tutorial = region[region.index('<dialog id="tutorial-region"'):]
+        tutorial = tutorial[:tutorial.index("</dialog>")]
+        during_session = region.replace(join_form, "").replace(tutorial, "")
 
         assert 'aria-live="assertive"' not in during_session
         assert 'role="alert"' not in during_session

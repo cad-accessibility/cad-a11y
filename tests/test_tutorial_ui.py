@@ -3,8 +3,9 @@
 static/js/tutorial.js runs the lessons in the ordinary viewer, for people on a
 screen reader and a braille display with nobody beside them. What is checked
 here is what review cannot see and a live session would find too late: that the
-region is where a screen reader meets it first and is never a live region or a
-dialog, that every control is a real button and Exit is always one of them,
+region is where a screen reader meets it first and is a native dialog whose only
+live regions are its own two message windows, that every control is a real
+button and Exit is always one of them,
 that the tutorial opens only where TUTORIAL_ROUTES says, that every check type
 the lessons may use is implemented, and that the hooks it needs in viewer.js,
 the page and the device scripts are in place and in the right order.
@@ -87,8 +88,8 @@ def _by_id(markup: str) -> dict[str, dict]:
 
 def _region_markup() -> str:
     html = _html()
-    start = html.index('<section id="tutorial-region"')
-    return html[start:html.index("</section>", start)]
+    start = html.index('<dialog id="tutorial-region"')
+    return html[start:html.index("</dialog>", start)]
 
 
 def _text(element_id: str, markup: str | None = None) -> str:
@@ -115,11 +116,12 @@ def _css_rules() -> str:
 # ---------------------------------------------------------------------------
 
 class TestRegion:
-    def test_region_is_a_hidden_labelled_section_styled_like_the_study_region(self):
+    def test_region_is_a_closed_labelled_dialog_styled_like_the_study_region(self):
         region = _by_id(_html()).get("tutorial-region")
         assert region is not None, "missing #tutorial-region"
-        assert region["tag"] == "section"
-        assert "hidden" in region["attrs"], "it opens only when the tutorial runs"
+        assert region["tag"] == "dialog"
+        # A closed dialog is not shown; [hidden] would keep it hidden once open.
+        assert "hidden" not in region["attrs"] and "open" not in region["attrs"]
         assert region["attrs"].get("aria-labelledby") == "tutorial-title"
         assert "study-region" in region["attrs"].get("class", "").split()
 
@@ -131,7 +133,7 @@ class TestRegion:
         region = html.index('id="tutorial-region"')
         assert html.index('id="main-content"') < html.index('id="study-region"') < study_end < region
         assert region < html.index('<div class="layout">')
-        between = html[study_end + len("</section>"):html.index("<section", study_end)]
+        between = html[study_end + len("</section>"):html.index('<dialog id="tutorial-region"')]
         assert "<button" not in between and "<input" not in between
 
     def test_a_fixed_tutorial_h2_then_the_focusable_h3_that_says_where_you_are(self):
@@ -145,13 +147,17 @@ class TestRegion:
         assert where["attrs"].get("tabindex") == "-1", "focus moves here without joining the tab order"
         assert '<h2 id="tutorial-title">Tutorial</h2>' in _region_markup()
 
-    def test_nothing_in_the_region_is_a_live_region_a_form_or_a_dialog(self):
-        """One polite announcement per change goes through the page's shared
-        window (tests/test_live_regions.py pins that set). A dialog would switch
-        off every viewer key the lessons teach, and a form would submit on Enter."""
-        for el in _parse(_region_markup()).elements:
-            assert "aria-live" not in el["attrs"], f"{el} is a live region"
-            assert el["attrs"].get("role") not in IMPLICIT_LIVE_ROLES, f"{el} is a live region"
+    def test_the_only_live_regions_in_it_are_its_message_windows_and_no_form(self):
+        """A modal dialog makes the page's message windows inert, so it has a pair
+        of its own (tests/test_live_regions.py pins it), last, after both views.
+        A form would submit on Enter, and a nested dialog would switch off the
+        viewer's keys."""
+        elements = _parse(_region_markup()).elements[1:]  # [0] is the dialog itself
+        live = [el["id"] for el in elements
+                if "aria-live" in el["attrs"] or el["attrs"].get("role") in IMPLICIT_LIVE_ROLES]
+        assert live == ["tutorial-announcement-window", "tutorial-announcement-window-polite"]
+        assert [el["id"] for el in elements][-2:] == live
+        for el in elements:
             assert el["tag"] not in {"form", "dialog"}, f"{el['tag']} inside the tutorial region"
 
     def test_the_last_action_line_is_plain_text(self):
@@ -221,6 +227,109 @@ class TestRegion:
             note = by_id[element_id]
             assert "hidden" in note["attrs"]
             assert _text(element_id).startswith("Locked during the tutorial.")
+
+
+# ---------------------------------------------------------------------------
+# The dialog: modal like Settings, except on a step that uses the page
+# ---------------------------------------------------------------------------
+
+class TestDialog:
+    def test_it_is_modal_except_on_a_step_that_uses_the_page(self):
+        place = _function(_js(), "function placeRegion(")
+        assert ("const wantsPage = runner.view === 'lesson' && runner.phase === 'step' "
+                "&& Boolean(currentStep()?.page);") in place
+        # Nothing to do when it is already open the wanted way.
+        assert "if (region.open && region.matches(':modal') !== wantsPage) return;" in place
+        assert "region.close();" in place
+        assert "region.show();" in place and "region.showModal();" in place
+        # The switch ends on the heading, after the dialog is open again.
+        assert place.index("region.showModal();") < place.index("heading.focus();")
+
+    def test_it_is_placed_once_the_views_words_are_current(self):
+        js = _js()
+        for render in ("function renderLesson(", "function renderMenu("):
+            body = _function(js, render)
+            assert body.rstrip().endswith("placeRegion();"), f"{render} does not end by placing the dialog"
+        assert "placeRegion" not in _function(js, "function showRegion(")
+
+    def test_it_closes_with_close_and_is_never_hidden(self):
+        js = _js()
+        assert "region.close();" in _function(js, "function hideRegion(")
+        assert "region.hidden" not in js
+
+    def test_a_native_dismissal_exits_the_tutorial_and_escape_is_not_bound(self):
+        """Escape is the browser's, as on Settings. The close event rather than
+        cancel, which Chromium can skip without a user activation. A mode switch
+        has reopened the dialog by then, and our own exits are already idle."""
+        js = _js()
+        listener = js[js.index("region.addEventListener('close'"):]
+        listener = listener[:listener.index("});")]
+        assert "if (region.open || runner.view === 'idle') return;" in listener
+        assert "exitTutorial();" in listener
+        assert "'cancel'" not in js
+        assert not re.search(r"""[!=]==?\s*['"]escape['"]|case\s+['"]escape['"]""", js, re.IGNORECASE)
+
+    def test_speech_waits_only_for_another_dialog(self):
+        flush = _function(_js(), "function flushSpeech(")
+        assert "if (document.querySelector('dialog[open]:not(#tutorial-region)')) return;" in flush
+
+    def test_speech_waits_one_frame_after_the_dialog_turns_modal(self):
+        """Its message windows have to be in the accessibility tree before the
+        first write. The viewer's answer is only remembered for one tick, so it
+        is kept with the held words."""
+        js = _js()
+        place = _function(js, "function placeRegion(")
+        after_modal = place[place.index("region.showModal();"):]
+        assert "speechHeld = true;" in after_modal and "requestAnimationFrame(" in after_modal
+        flush = _function(js, "function flushSpeech(")
+        held = flush[flush.index("if (speechHeld) {"):]
+        held = held[:held.index("return;")]
+        assert "speech.parts.unshift(sentence(viewerAlertThisTick));" in held
+
+    def test_its_message_windows_are_emptied_when_it_stops_being_modal(self):
+        js = _js()
+        place = _function(js, "function placeRegion(")
+        page_branch = place[place.index("if (wantsPage) {"):place.index("region.showModal();")]
+        assert "clearRegionMessages();" in page_branch
+        assert "clearRegionMessages();" in _function(js, "function hideRegion(")
+        clear = _function(js, "function clearRegionMessages(")
+        assert "'tutorial-announcement-window'" in clear and "'tutorial-announcement-window-polite'" in clear
+
+    def test_the_viewers_keys_work_under_it_but_escape_is_left_to_the_browser(self):
+        handler = _keydown_handler()
+        assert "if (document.querySelector('dialog[open]:not(#tutorial-region)')) {" in handler
+        assert "document.querySelector('dialog[open]')" not in handler
+        escape = handler.index("if (key === 'escape' && document.querySelector('#tutorial-region:modal')) return;")
+        # Before Key help can preventDefault it, and before the viewer's own case.
+        assert escape < handler.index("window.cadTutorial.keyHelpActive")
+        assert escape < handler.index("case 'escape':")
+
+    def test_messages_go_to_its_own_windows_while_it_is_modal(self):
+        update = _function(_js(VIEWER_JS), "function updateMessageWindow(")
+        assert "document.querySelector('#tutorial-region:modal')" in update
+        assert "tutorial-announcement-window'" in update
+        assert "tutorial-announcement-window-polite'" in update
+
+    def test_modal_looks_like_a_dialog_and_inline_like_the_region(self):
+        css = _css_rules()
+
+        def rule(selector):
+            match = re.search(re.escape(selector) + r"\s*\{([^}]*)\}", css)
+            assert match, f"no rule for {selector}"
+            return dict(
+                (name.strip(), value.strip())
+                for name, value in (line.split(":", 1) for line in match.group(1).split(";") if ":" in line)
+            )
+
+        modal = rule("#tutorial-region:modal")
+        assert modal["margin"] == "auto" and modal["overflow-y"] == "auto"
+        assert modal["max-width"] == "720px"
+        # .study-region keeps the colours, the border and its forced-colours rule.
+        assert not {"color", "border", "background"} & set(modal)
+        inline = rule("#tutorial-region:not(:modal)")
+        assert inline["position"] == "static" and inline["margin"] == "0 0 16px"
+        assert inline["width"] == "auto" and inline["max-width"] == "none"
+        assert "background" in rule("#tutorial-region::backdrop")
 
 
 # ---------------------------------------------------------------------------
@@ -383,7 +492,7 @@ class TestRunner:
         for guard in (
             "if (runner.view !== 'lesson') return;",
             "if (formControl) return;",
-            "if (document.querySelector('dialog[open]')) return;",
+            "if (document.querySelector('dialog[open]:not(#tutorial-region)')) return;",
             "if (e.metaKey || e.ctrlKey || e.altKey) return;",
             "if (getState().single_key_shortcuts === false) return;",
         ):
@@ -520,7 +629,7 @@ class TestViewerHooks:
 
     def test_focus_goes_to_the_tutorial_and_pageshow_only_refocuses_from_the_cache(self):
         js = _js(VIEWER_JS)
-        assert "#tutorial-region:not([hidden]) h2" in _function(js, "function focusTopOfPage(")
+        assert "#tutorial-region[open] #tutorial-heading" in _function(js, "function focusTopOfPage(")
         assert "window.addEventListener('pageshow', function(event) {\n    if (event.persisted) focusTopOfPage();" in js
 
     def test_fit_uses_the_display_grid_and_does_not_read_out_a_device_key(self):

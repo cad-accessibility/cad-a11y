@@ -116,14 +116,16 @@ drawn everywhere else.
 
 ## The tutorial
 
-The first time someone opens `/viewer` in a browser, a tutorial starts in a region at the top of
-the page, after the consent dialog, and in a browser that can't connect a display, after a dialog
-saying so. It teaches every feature on a practice mug in 15 lessons
+The first time someone opens `/viewer` in a browser, a tutorial starts in a dialog, after the
+consent dialog, and in a browser that can't connect a display, after a dialog saying so. The
+viewer's keys keep working under it, and on a step that uses the page it moves into the top of the
+page so the page can be used. It teaches every feature on a practice mug in 15 lessons
 (setup, core, optional and wrap-up), using the real viewer controls. Exit tutorial is on every
-step and pauses it: the viewer is then yours, and the Tutorial button in the main menu (or the
-top of the keyboard shortcuts list) resumes at the same lesson and step, starts over, or opens
-any lesson from a list. Someone who used the viewer before the tutorial existed hears one line
-saying it is there, and it does not start by itself for them.
+step and pauses it, as Escape does while the dialog is over the page: the viewer is then yours,
+and the Tutorial button in the main menu (or the top of the keyboard shortcuts list) resumes at the
+same lesson and step, starts over, or opens any lesson from a list. Someone who used the viewer
+before the tutorial existed hears one line saying it is there, and it does not start by itself for
+them.
 
 Where it starts by itself is one table, `TUTORIAL_ROUTES` in `static/js/tutorial.js`:
 

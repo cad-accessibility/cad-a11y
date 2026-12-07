@@ -90,7 +90,7 @@ ON_FAIL_TYPES = {"sweep", "edge", "mark_band", "answer", "key", "keys"}
 
 STEP_FIELDS = {
     "id", "text", "sr", "braille", "check", "done", "hints", "on_fail", "answers", "narrate",
-    "demo", "key_only", "when", "store", "requires", "links",
+    "demo", "key_only", "when", "store", "requires", "links", "page",
 }
 LESSON_FIELDS = {"id", "part", "title", "minutes", "requires", "pose", "lock", "steps"}
 POSE_FIELDS = {
@@ -384,7 +384,8 @@ def _controls_to_teach() -> dict[str, set[str]]:
     the tutorial and the study."""
     kinds: dict[str, set[str]] = {"menu": set(), "dialog": set(), "settings": set(), "page": set()}
     for element in _page_elements():
-        if element["ancestor_ids"] & {"tutorial-region", "study-region"}:
+        # The tutorial region is itself a dialog, so it is skipped by its own id too.
+        if element["id"] == "tutorial-region" or element["ancestor_ids"] & {"tutorial-region", "study-region"}:
             continue
         if element["tag"] == "dialog":
             assert element["id"], "a dialog without an id cannot be checked"
@@ -804,6 +805,24 @@ def test_first_step_says_what_the_tutorial_is_and_how_to_leave():
     assert "about an hour" in text and "in parts" in text
     assert "Exit tutorial" in text and "start where you left off" in text
     assert "Nothing you do here is recorded" not in text
+    assert "{key:escape}" in text and "{key:escape}" in welcome["sr"]
+
+
+def test_exactly_the_steps_that_use_the_page_release_it():
+    """The tutorial is a modal dialog, which leaves the page inert, except on a
+    step marked page. A step that needs the main menu or a page control and is
+    not marked cannot be done."""
+    assert all(isinstance(step["page"], bool) for _, step in _steps())
+    assert {(lesson["id"], step["id"]) for lesson, step in _steps() if step["page"]} == {
+        ("before_you_start", "keys_reach"),
+        ("connect", "connect"),
+        ("help_and_settings", "page_headings"),
+        ("your_own_model", "pick_model"),
+        ("your_own_model", "upload"),
+        ("your_own_model", "export"),
+        ("cube", "connect_cube"),
+        ("slider", "connect_slider"),
+    }
 
 
 def test_the_end_of_the_tutorial_says_how_to_redo_it_and_what_follows():

@@ -362,10 +362,12 @@ def _step(step_id: str, text: str, *, braille: str, check: dict[str, Any], done:
           answers: list[dict[str, str]] | None = None, narrate: dict[str, str] | None = None,
           demo: dict[str, Any] | None = None, key_only: bool = False,
           when: dict[str, str] | None = None, store: str | None = None,
-          requires: tuple[str, ...] = (), links: list[dict[str, str]] | None = None) -> dict[str, Any]:
+          requires: tuple[str, ...] = (), links: list[dict[str, str]] | None = None,
+          page: bool = False) -> dict[str, Any]:
     """Every step carries every field, so the runner never has to ask whether one
     is there. ``links`` are shown after the step's text, as links: the text
-    itself is plain."""
+    itself is plain. ``page`` marks a step that uses the page behind the
+    tutorial, so the dialog is not modal on it."""
     return {
         "id": step_id,
         "text": text,
@@ -383,6 +385,7 @@ def _step(step_id: str, text: str, *, braille: str, check: dict[str, Any], done:
         "store": store,
         "requires": list(requires),
         "links": copy.deepcopy(links),
+        "page": page,
     }
 
 
@@ -454,13 +457,13 @@ LESSONS: list[dict[str, Any]] = [
             _step(
                 "welcome",
                 "The tutorial takes about an hour, and you can do it in parts. "
-                "Choose Exit tutorial at any time to leave. "
+                "Choose Exit tutorial at any time to leave, or press {key:escape}. "
                 "If you return, the tutorial will start where you left off. "
-                "Below the tutorial is an accessible webpage made up of sections "
+                "Behind the tutorial is an accessible webpage made up of sections "
                 "corresponding to each of the capabilities introduced here. "
                 "To start, which display are you using today?",
-                sr="Exit tutorial pauses the tutorial. If you return, the tutorial will start where you "
-                   "left off. To start, which display are you using today?",
+                sr="Exit tutorial, or {key:escape}, pauses the tutorial. If you return, the tutorial will "
+                   "start where you left off. To start, which display are you using today?",
                 braille="Which display?",
                 check=_answer(None),
                 answers=_answers(("Monarch", "monarch"), ("DotPad", "dotpad"), ("No display", "none")),
@@ -512,6 +515,7 @@ LESSONS: list[dict[str, Any]] = [
                    "When a step moves forward by itself, the tutorial says what you did, then the "
                    "next step. Switch your screen reader to focus or forms mode, then press "
                    "{key:where_am_i}.",
+                page=True,
                 braille="Press period",
                 check=_key("."),
                 key_only=True,
@@ -552,6 +556,7 @@ LESSONS: list[dict[str, Any]] = [
                 sr="Turn your display on, then choose Connect in the main menu. The browser opens its "
                    "own list of devices, which a screen reader may not announce: press Down Arrow "
                    "until you hear your display, then press Enter.",
+                page=True,
                 braille="Connect display",
                 check=_device("any"),
                 done="Your display is connected.",
@@ -1186,6 +1191,7 @@ LESSONS: list[dict[str, Any]] = [
                 sr="Heading navigation moves between the page's parts: Tutorial, then Orientation, "
                    "Depth, Rendering Mode, Zoom, Model and Export. The heading under Tutorial says "
                    "which lesson and step you are on. Press Next (N) when ready.",
+                page=True,
                 braille="Page headings",
                 check=_manual(),
                 done="Next, some practice.",
@@ -1319,6 +1325,7 @@ LESSONS: list[dict[str, Any]] = [
                 "press Enter to load one. Choose any model other than the tutorial mug now.",
                 sr="Under the Model heading, open Select a 3D model with Alt+Down Arrow, choose a "
                    "model with the arrow keys and press Enter.",
+                page=True,
                 braille="Pick a model",
                 check=_model_changed(),
                 done="Your model is loaded.",
@@ -1342,6 +1349,7 @@ LESSONS: list[dict[str, Any]] = [
                 sr="Upload model, after the Model list, opens a file dialog for an STL or STEP file. "
                    "It loads by itself once uploaded, and lasts until this tab closes or reloads. "
                    "Press Next (N) when ready.",
+                page=True,
                 braille="Your own file",
                 check=_manual(),
                 done="Next, saving a picture of the slice.",
@@ -1356,6 +1364,7 @@ LESSONS: list[dict[str, Any]] = [
                 "export",
                 "Export Current View as Image, in the Export section, saves the current slice as "
                 "a picture file, for a sighted helper or a document. Choose it now.",
+                page=True,
                 braille="Export an image",
                 check=_ui("export", "click"),
                 done="The viewer says slice exported as png when the file is saved.",
@@ -1577,6 +1586,7 @@ LESSONS: list[dict[str, Any]] = [
                 "the browser's list.",
                 sr="Lay the cube flat and still, then choose Connect BLE in the WitMotion IMU "
                    "section and choose the cube in the browser's list.",
+                page=True,
                 braille="Cube flat, connect",
                 check=_device("cube"),
                 done="The cube is connected. Disconnect, next to Connect BLE, lets it go.",
@@ -1624,6 +1634,7 @@ LESSONS: list[dict[str, Any]] = [
                 "section, and choose it in the browser's list of serial ports.",
                 sr="Plug the slider in, choose Connect USB in the Trinkey Slider section, and choose "
                    "it in the browser's list.",
+                page=True,
                 braille="Connect the slider",
                 check=_device("slider"),
                 done="The slider is connected. Disconnect, next to Connect USB, lets it go.",

@@ -1142,6 +1142,30 @@ body.simple-ui #tutorial-region {
     display: none;
 }
 
+/* The region is a dialog (tutorial.js). Modal, it looks like the info dialogs;
+   colours and border stay .study-region's. On a step that uses the page it is
+   not modal, and sits in the page as a region would. */
+#tutorial-region:modal {
+    border-radius: 12px;
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.25);
+    max-width: 720px;
+    width: calc(100% - 40px);
+    max-height: calc(100% - 80px);
+    overflow-y: auto;
+    margin: auto;
+}
+
+#tutorial-region::backdrop {
+    background: rgba(0, 0, 0, 0.55);
+}
+
+#tutorial-region:not(:modal) {
+    position: static;
+    margin: 0 0 16px;
+    width: auto;
+    max-width: none;
+}
+
 /* Resume has no meaning on /demo, where nothing survives the tab. */
 body.demo-ui .tutorial-resume {
     display: none;
