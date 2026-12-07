@@ -1233,6 +1233,9 @@ const CHECKS = {
      * that uses the page behind it. Called once the view's words are current,
      * since opening it moves focus to the heading. */
     function placeRegion() {
+        // Under Shortcuts or Settings it waits for their close (handleEvent),
+        // or the modal tutorial would open on top of them.
+        if (document.querySelector('dialog[open]:not(#tutorial-region)')) return;
         const wantsPage = runner.view === 'lesson' && runner.phase === 'step' && Boolean(currentStep()?.page);
         if (region.open && region.matches(':modal') !== wantsPage) return;
         if (region.open) region.close();
@@ -2158,8 +2161,12 @@ const CHECKS = {
     }
 
     function handleEvent(ev) {
-        // A dialog closing frees the announcement field; say what waited.
-        if (ev.type === 'ui_action' && ev.data.action === 'close') flushSpeech();
+        // A dialog closing frees the announcement field; say what waited, and
+        // put the tutorial back in the mode its step wants.
+        if (ev.type === 'ui_action' && ev.data.action === 'close') {
+            if (cadTutorial.running) placeRegion();
+            flushSpeech();
+        }
         if (runner.view !== 'lesson') return;
         // A lesson waiting for a display starts as soon as one connects, from
         // the tutorial or from the main menu's Connect button.
