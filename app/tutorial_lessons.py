@@ -1158,16 +1158,16 @@ LESSONS: list[dict[str, Any]] = [
                 "shortcuts",
                 "The shortcuts key, {key:shortcuts}, opens a list of every keyboard shortcut, grouped by "
                 "heading. Help, in the main menu, opens the same list. Press "
-                "{key:shortcuts} now. When you are ready, close the list with {key:escape} or "
+                "{key:shortcuts} now. When you are ready, press {key:escape} or choose "
                 "Close to come back.",
-                sr="Press {key:shortcuts} to open the list of keyboard shortcuts, then close it with "
-                   "{key:escape} or Close to come back.",
+                sr="Press {key:shortcuts} to open the list of keyboard shortcuts, then {key:escape} "
+                   "or Close to come back.",
                 braille="Open and close help",
                 check=_ui("shortcuts-dialog", "close"),
                 done="You are back from the shortcuts list.",
                 hints=(
                     "The list is a dialog. Move through it by heading with your screen reader.",
-                    "It also opens with {key:shortcuts_question}, or from Help in the main menu.",
+                    "It also opens with {key:shortcuts_question}.",
                     "Press {key:shortcuts}, then press {key:escape}.",
                 ),
             ),
