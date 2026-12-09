@@ -314,6 +314,7 @@ const CHECKS = {
         connectMonarchBtn: $('tutorial-connect-monarch-btn'),
         connectDotpadBtn: $('tutorial-connect-dotpad-btn'),
         exitBtn: $('tutorial-exit-btn'),
+        pageExitBtn: $('tutorial-page-exit-btn'),
         links: $('tutorial-step-links'),
         menuResume: $('tutorial-menu-resume'),
         resumeBtn: $('tutorial-resume-btn'),
@@ -1251,6 +1252,8 @@ const CHECKS = {
             return;
         }
         const wantsPage = runner.view === 'lesson' && runner.phase === 'step' && Boolean(currentStep()?.page);
+        // Escape does not close a dialog that is not modal.
+        el.pageExitBtn.hidden = !wantsPage;
         if (region.open && region.matches(':modal') !== wantsPage) return;
         if (region.open) {
             ownCloses += 1;
@@ -2717,6 +2720,7 @@ const CHECKS = {
     el.skipLessonBtn.addEventListener('click', () => skipLesson({ focus: true }));
     el.lessonsBtn.addEventListener('click', () => openMenu({ focus: true }));
     el.exitBtn.addEventListener('click', exitTutorial);
+    el.pageExitBtn.addEventListener('click', exitTutorial);
     el.menuExitBtn.addEventListener('click', exitTutorial);
     // Escape closes the modal dialog the browser's way, and that leaves the
     // tutorial as Exit does. The close event, since Chromium can skip the one

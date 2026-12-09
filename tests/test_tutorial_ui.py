@@ -245,6 +245,23 @@ class TestDialog:
         # The switch ends on the heading, after the dialog is open again.
         assert place.index("region.showModal();") < place.index("heading.focus();")
 
+    def test_a_page_step_has_exit_right_after_its_title(self):
+        """On a step that leaves the page usable the dialog is not modal, so
+        Escape does not close it: Exit sits right under the lesson title there
+        (Jen's review on #312), not only at the end of the controls."""
+        region = _region_markup()
+        by_id = _by_id(region)
+        button = by_id["tutorial-page-exit-btn"]
+        assert button["tag"] == "button" and "hidden" in button["attrs"]
+        assert _text("tutorial-page-exit-btn") == "Exit tutorial"
+        heading = region.index('id="tutorial-heading"')
+        assert heading < region.index('id="tutorial-page-exit-btn"') < region.index('id="tutorial-lesson-view"')
+        js = _js()
+        place = _function(js, "function placeRegion(")
+        # Set before the early return for a dialog already in the right mode.
+        assert place.index("el.pageExitBtn.hidden = !wantsPage;") < place.index("if (region.open")
+        assert "el.pageExitBtn.addEventListener('click', exitTutorial);" in js
+
     def test_it_is_placed_once_the_views_words_are_current(self):
         js = _js()
         for render in ("function renderLesson(", "function renderMenu("):
