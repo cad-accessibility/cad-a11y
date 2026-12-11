@@ -1,0 +1,19 @@
+# What `vercel deploy` uploads for the demo container (Dockerfile.vercel).
+# An allowlist: ignore everything, then add back exactly what the image COPYs,
+# so a local environment (.pixi, node_modules), data or drafts can never be
+# uploaded by accident. If Dockerfile.vercel gains a COPY, add its path here.
+/*
+
+!/Dockerfile.vercel
+!/environment.yml
+!/requirements-lock.txt
+!/app
+!/src
+!/static
+!/builtin_models
+!/accessible-3d-viewer.html
+!/study-control.html
+
+# Inside the allowed folders
+**/__pycache__
+builtin_models/skyrim_xbox_one_controller_cover.stl

@@ -1,0 +1,64 @@
+# syntax=docker/dockerfile:1
+# The public demo on Vercel, built from the same environment as Dockerfile.
+#
+# Demo only: CAD_A11Y_DEMO=1 closes /studies, /ingest and /api and gives every
+# request the recorder that writes nothing, so this image holds no study data
+# and needs no database or volume. Uploads, renders and the precompute cache go
+# to a temporary directory that disappears with the instance.
+#
+# Vercel runs this as a stateless function: an instance scales to zero after a
+# few idle minutes, so each cold start repeats the OCC import and model warmup.
+# The CSE deployment keeps using Dockerfile; nothing here changes it.
+FROM continuumio/miniconda3:24.11.1-0
+
+WORKDIR /project
+
+# No curl, no hidapi: there is no HEALTHCHECK here and the braille devices are
+# driven from the browser. libgl and friends are what pythonocc-core loads.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libgl1 \
+    libglib2.0-0 \
+    libxrender1 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY environment.yml .
+RUN --mount=type=cache,target=/opt/conda/pkgs \
+    conda env create -f environment.yml
+
+# The environment's own pip and python are called by path. Vercel's builder
+# does not honour a SHELL instruction, so the `SHELL ["conda", "run", ...]` the
+# CSE Dockerfile uses installed everything into conda's base environment and the
+# server failed at start with "No module named 'flask'". Putting the env first
+# on PATH also skips `conda run` at start, one less thing on a cold start.
+ENV PATH=/opt/conda/envs/cad-a11y/bin:$PATH
+
+# Same pinned versions as the CSE image (#240). polyscope is optional and is
+# left out: it is a desktop viewer the server never uses on a demo.
+COPY requirements-lock.txt .
+RUN grep -vE '^\s*(#|polyscope)' requirements-lock.txt \
+      | /opt/conda/envs/cad-a11y/bin/pip install --no-cache-dir -r /dev/stdin
+
+COPY app/ ./app/
+COPY src/ ./src/
+COPY static/ ./static/
+COPY accessible-3d-viewer.html ./
+COPY study-control.html ./
+COPY builtin_models/ ./builtin_models/
+
+ENV PYTHONUNBUFFERED=1 \
+    CAD_A11Y_DEMO=1 \
+    PORT=80 \
+    MPLCONFIGDIR=/tmp/matplotlib
+
+# The server seeds data/models from builtin_models on start. It is the
+# container's own disk: nothing in it outlives the instance.
+#
+# Runs as root, unlike the CSE image. Vercel routes to port 80, and whether its
+# runtime lets a non-root user bind a port below 1024 is not something to find
+# out by a failed deploy. Each instance is its own short-lived microVM holding no
+# data, which is not the shared host the CSE image's UID 48 rule protects.
+RUN mkdir -p data/models
+
+EXPOSE 80
+
+CMD ["/opt/conda/envs/cad-a11y/bin/python", "-m", "app.server"]

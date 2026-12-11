@@ -33,3 +33,5 @@ data/db/*
 test-results/
 node_modules
 *.log
+.vercel
+.env*

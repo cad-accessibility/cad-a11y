@@ -3271,6 +3271,16 @@ document.getElementById('upload-model-input').addEventListener('change', async f
             body: formData,
             mode: 'cors',
         });
+        // A file over the size limit is refused before the app sees it -- by
+        // Flask's MAX_CONTENT_LENGTH, or on Vercel by the platform's 4.5 MB
+        // request cap -- and neither reply is JSON. Parsing it anyway left the
+        // reader hearing a JSON syntax error instead of what went wrong.
+        if (resp.status === 413) {
+            const message = `${file.name} is too large for this server. Try a smaller or simplified file.`;
+            statusEl.textContent = `Upload failed: ${message}`;
+            announceAlert(`Upload failed: ${message}`);
+            return;
+        }
         const data = await resp.json();
 
         if (data.status === 'success') {
