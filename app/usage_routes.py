@@ -171,11 +171,22 @@ def _filters() -> dict[str, bool]:
     }
 
 
+def _abandoned_below() -> int:
+    """?abandoned=N: below how many renders a session counts as abandoned."""
+    value = request.args.get("abandoned", "")
+    if value.isdigit() and 1 <= int(value) <= usage_report.ABANDONED_MAX:
+        return int(value)
+    return usage_report.ABANDONED_BELOW_RENDERS
+
+
 def _report() -> usage_report.Report:
     # A read, not a recording: build_report opens its own read-only connection
     # to the file, so it goes around the recorder the way no write may.
     return usage_report.build_report(
-        db.DB_PATH, **_filters(), builtin_names=_builtin_names()
+        db.DB_PATH,
+        **_filters(),
+        abandoned_below=_abandoned_below(),
+        builtin_names=_builtin_names(),
     )
 
 

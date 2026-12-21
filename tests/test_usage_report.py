@@ -1149,6 +1149,40 @@ def test_abandoned_sessions_are_counted_apart_from_real_use(usage_db):
     assert f"fewer than {threshold} renders" in weekly["summary"]
 
 
+def test_the_reader_chooses_the_abandoned_threshold(client, usage_db, enabled):
+    _sessions(usage_db, S1, S2)
+    _renders(usage_db, _renders_for(S1, 2) + _renders_for(S2, 6))
+
+    def weekly(query):
+        report = client.get(f"/usage.json{query}", headers=AUTH).get_json()
+        return report["abandoned_below"], _section(report, "Weekly use")
+
+    threshold, section = weekly("")
+    assert threshold == usage_report.ABANDONED_BELOW_RENDERS
+    assert _tile(section, "Abandoned sessions") == 1
+    threshold, section = weekly("?abandoned=1")
+    assert threshold == 1
+    assert _tile(section, "Abandoned sessions") == 0
+    assert "fewer than 1 renders" in section["summary"]
+    threshold, section = weekly("?abandoned=10")
+    assert _tile(section, "Abandoned sessions") == 2
+    # Anything that is not a whole number from 1 to the cap is the default.
+    for odd in ("0", "-3", "2.5", "x", "1001", ""):
+        assert weekly(f"?abandoned={odd}")[0] == usage_report.ABANDONED_BELOW_RENDERS, odd
+
+
+def test_the_page_offers_thresholds_and_keeps_them_in_its_links(client, usage_db, enabled):
+    page = client.get("/usage?abandoned=3&workshop=exclude", headers=AUTH).get_data(as_text=True)
+
+    assert '<a href="/usage?workshop=exclude&amp;team=include&amp;abandoned=3">Include team' in page
+    assert 'href="/usage?abandoned=3">Include workshop sessions' in page
+    assert 'href="/usage.json?workshop=exclude&amp;abandoned=3"' in page
+    assert '<a href="/usage?workshop=exclude&amp;abandoned=3" aria-current="true">3</a>' in page
+    assert '<a href="/usage?workshop=exclude">5</a>' in page
+    # The zip holds rows, not the threshold, so its link does not carry it.
+    assert 'href="/usage.zip?workshop=exclude"' in page
+
+
 def test_a_session_counts_as_active_in_each_week_and_in_the_median_of_its_first(
     usage_db,
 ):

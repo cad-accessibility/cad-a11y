@@ -62,6 +62,14 @@ logger = logging.getLogger(__name__)
 Value = int | float | str
 
 
+# A session with fewer renders than this is abandoned and left out of the
+# real-use numbers. The default is the 2026-12-14 meeting's proposal (#221);
+# whoever reads the report can change it with ?abandoned=N, within these bounds.
+ABANDONED_BELOW_RENDERS = 5
+ABANDONED_CHOICES = (1, 3, 5, 10)
+ABANDONED_MAX = 1000
+
+
 @dataclass(frozen=True)
 class Chart:
     """One chart and the table that always follows it.
@@ -101,6 +109,7 @@ class Report:
     sections: tuple[Section, ...]
     # Sessions a team member marked at /usage/team (#325).
     exclude_team: bool = False
+    abandoned_below: int = ABANDONED_BELOW_RENDERS
 
 
 _OTHER = "Other"
@@ -320,11 +329,6 @@ class _Events:
                 self.lessons[key("lesson", data.get("lesson")), action].add(session_id)
 
 
-# A session with fewer renders than this is abandoned and left out of the
-# real-use numbers. A proposal from the 2026-12-14 meeting (#221).
-ABANDONED_BELOW_RENDERS = 5
-
-
 @dataclass
 class _Session:
     """One session: when it started, where, and what it did."""
@@ -338,6 +342,7 @@ class _Session:
     dates: set[date] = field(default_factory=set)
     # (ISO week, "r" or "e") -> renders or events that week
     weekly: Counter = field(default_factory=Counter)
+    abandoned_below: int = ABANDONED_BELOW_RENDERS
 
     def saw(self, kind: str, at: datetime | None) -> None:
         if kind == "r":
@@ -357,7 +362,7 @@ class _Session:
 
     @property
     def abandoned(self) -> bool:
-        return self.renders < ABANDONED_BELOW_RENDERS
+        return self.renders < self.abandoned_below
 
     @property
     def minutes(self) -> float:
@@ -379,6 +384,7 @@ class Context:
     events: _Events
     sessions: dict[str, _Session]
     exclude_team: bool = False
+    abandoned_below: int = ABANDONED_BELOW_RENDERS
 
 
 # ---------------------------------------------------------------------------
@@ -517,8 +523,12 @@ def _read_events(
     return events
 
 
-def _read_sessions(conn: sqlite3.Connection) -> dict[str, _Session]:
-    sessions: defaultdict[str, _Session] = defaultdict(_Session)
+def _read_sessions(
+    conn: sqlite3.Connection, abandoned_below: int = ABANDONED_BELOW_RENDERS
+) -> dict[str, _Session]:
+    sessions: defaultdict[str, _Session] = defaultdict(
+        lambda: _Session(abandoned_below=abandoned_below)
+    )
     for session_id, created, path in conn.execute(
         "SELECT id, created_at, entry_path FROM s WHERE id IS NOT NULL"
     ):
@@ -550,6 +560,7 @@ def build_report(
     *,
     exclude_workshop: bool = False,
     exclude_team: bool = False,
+    abandoned_below: int = ABANDONED_BELOW_RENDERS,
     builtin_names: Iterable[str] = (),
 ) -> Report:
     """Read usage.db at ``db_path`` without writing to it, and summarise it."""
@@ -566,13 +577,19 @@ def build_report(
                 ),
             ),
             exclude_team,
+            abandoned_below,
         )
     try:
         with _open(path, exclude_workshop, exclude_team) as conn:
             fields = _fields()
             events = _read_events(conn, fields, frozenset(builtin_names))
             ctx = Context(
-                exclude_workshop, fields, events, _read_sessions(conn), exclude_team
+                exclude_workshop,
+                fields,
+                events,
+                _read_sessions(conn, abandoned_below),
+                exclude_team,
+                abandoned_below,
             )
             sections = tuple(builder(conn, ctx) for builder in SECTIONS)
     except sqlite3.Error as error:
@@ -585,7 +602,9 @@ def build_report(
                 f"The usage database could not be read ({type(error).__name__}).",
             ),
         )
-    return Report(generated_at, exclude_workshop, sections, exclude_team)
+    return Report(
+        generated_at, exclude_workshop, sections, exclude_team, abandoned_below
+    )
 
 
 def report_to_json(report: Report) -> dict[str, Any]:
@@ -823,7 +842,7 @@ def weekly_use(conn: sqlite3.Connection, ctx: Context) -> Section:
         ("Median renders per session", _median([s.renders for s in real])),
     )
     summary = (
-        f"A session with fewer than {ABANDONED_BELOW_RENDERS} renders is abandoned:"
+        f"A session with fewer than {ctx.abandoned_below} renders is abandoned:"
         f" {len(abandoned):,} of {len(ctx.sessions):,} sessions were. Active sessions,"
         " renders, interaction events and the medians count only the rest, the"
         " sessions in real use, so sessions that never got going do not pull them down."
@@ -918,7 +937,7 @@ def engagement(conn: sqlite3.Connection, ctx: Context) -> Section:
     )
     summary = (
         f"Every active session, abandoned ones included, so the threshold of"
-        f" {ABANDONED_BELOW_RENDERS} renders can be checked against the first chart."
+        f" {ctx.abandoned_below} renders can be checked against the first chart."
         f" A session is active once it has a render or an event. {returning:,} of {len(active):,}"
         f" ({_pct(returning, len(active))}) were active on two or more days."
     )
@@ -1831,6 +1850,7 @@ svg{display:block;width:100%;max-width:44rem;height:auto;margin-bottom:.75rem}
 svg text{fill:var(--fg);font-size:12px}
 svg .bar{fill:var(--bar)}
 svg .axis{stroke:var(--line)}
+a[aria-current]{font-weight:700;text-decoration-thickness:3px}
 svg .grid{stroke:var(--line);stroke-opacity:.35}
 svg .muted{fill:var(--muted)}
 svg .face{fill:none;stroke:var(--c1);stroke-width:2}
@@ -2182,19 +2202,26 @@ def _section_html(index: int, section: Section) -> str:
 def render_html(report: Report) -> str:
     """One self-contained page: inline CSS and SVG, no script, nothing fetched."""
 
-    def query(exclude_workshop: bool, exclude_team: bool) -> str:
-        # Each link changes one filter and keeps the other as it is.
+    workshop, team = report.exclude_workshop, report.exclude_team
+    threshold = report.abandoned_below
+
+    def query(
+        exclude_workshop: bool, exclude_team: bool, abandoned: int = threshold
+    ) -> str:
+        # Each link changes one setting and keeps the others as they are.
         parts = []
         if exclude_workshop:
             parts.append("workshop=exclude")
         if not exclude_team:
             parts.append("team=include")
+        if abandoned != ABANDONED_BELOW_RENDERS:
+            parts.append(f"abandoned={abandoned}")
         return "?" + "&amp;".join(parts) if parts else ""
 
-    workshop, team = report.exclude_workshop, report.exclude_team
     scope = (
         f"Workshop sessions are {'excluded' if workshop else 'included'}."
         f" Team sessions are {'excluded' if team else 'included'}."
+        f" A session with fewer than {threshold} renders counts as abandoned."
     )
     toggle = (
         f'<a href="/usage{query(not workshop, team)}">'
@@ -2203,8 +2230,18 @@ def render_html(report: Report) -> str:
         f"{'Include' if team else 'Exclude'} team sessions</a>."
         ' <a href="/usage/team">Mark this browser as a team member\'s</a>'
     )
+    choices = " ".join(
+        f'<a href="/usage{query(workshop, team, n)}" aria-current="true">{n}</a>'
+        if n == threshold
+        else f'<a href="/usage{query(workshop, team, n)}">{n}</a>'
+        for n in sorted({*ABANDONED_CHOICES, threshold})
+    )
+    abandoned_choice = (
+        f"<p>Count a session as abandoned below {choices} renders"
+        f" (default {ABANDONED_BELOW_RENDERS}; any number works as ?abandoned=N).</p>"
+    )
     json_link = f"/usage.json{query(workshop, team)}"
-    zip_link = f"/usage.zip{query(workshop, team)}"
+    zip_link = f"/usage.zip{query(workshop, team, ABANDONED_BELOW_RENDERS)}"
     contents = "".join(
         f'<li><a href="#section-{index}">{_esc(section.title)}</a></li>'
         for index, section in enumerate(report.sections, 1)
@@ -2225,7 +2262,8 @@ def render_html(report: Report) -> str:
         f'<p>{toggle}. <a href="{json_link}">The same report as JSON</a>.'
         f' <a href="{zip_link}">The rows behind it as CSV files, in a zip</a>.'
         ' <a href="/usage/export/contacts.csv">The email addresses people left in the'
-        " welcome dialog</a>, on their own.</p></header>\n"
+        " welcome dialog</a>, on their own.</p>"
+        f"{abandoned_choice}</header>\n"
         f'<nav aria-labelledby="contents-title"><h2 id="contents-title">Contents</h2><ol>{contents}</ol></nav>\n'
         f'<main id="report">{sections}</main>\n</body>\n</html>\n'
     )
