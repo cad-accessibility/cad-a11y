@@ -347,8 +347,8 @@ def entry_path(path: Any) -> str | None:
     """``path`` as one of ENTRY_PATHS, or None for anything else."""
     if not isinstance(path, str):
         return None
-    if path != "/":
-        path = path.removesuffix("/")
+    if path.endswith("/") and path[:-1] in ENTRY_PATHS and path[:-1] != "/":
+        path = path[:-1]
     return path if path in ENTRY_PATHS else None
 
 

@@ -1441,6 +1441,7 @@ def _entry_path(path, session_id):
         ("/workshop?name=Alicia", None),
         ("", None),
         ("///", None),
+        ("//", None),
         ("//viewer", None),
         ("/studies/x", None),
         (None, None),
