@@ -128,6 +128,11 @@ const DOTPAD_KEY_ACTIONS = {
     PanningLeft: [-1, 0],
     PanningRight: [1, 0],
 };
+// The panning keys while the cursor is off: back or forward a page of the text line.
+const DOTPAD_TEXT_SCROLL = {
+    PanningLeft: -1,
+    PanningRight: 1,
+};
 const DOTPAD_ONE_STEP = 1;
 const DOTPAD_HOLD_START_MS = 350;
 const DOTPAD_HOLD_REPEAT_MS = 100;
@@ -242,7 +247,12 @@ async function connectDotpad() {
     try {
         setStatus('Scanning for BLE DotPad...');
         const device = await scanner.startBleScan();
-        if (!device) { setStatus('No BLE device selected.'); return; }
+        if (!device) {
+            const msg = 'No DotPad was selected. Check that it is on and in range, then choose Connect again.';
+            setStatus(msg);
+            if (typeof window.announceAlert === 'function') window.announceAlert(msg);
+            return;
+        }
         rawTarget = device;
         const dotDevice = await connectBleWithRetry(device);
         if (dotDevice) {
@@ -288,6 +298,38 @@ function disconnectDotpad() {
 window.connectDotpad = connectDotpad;
 window.disconnectDotpad = disconnectDotpad;
 
+// The tutorial's name for a key (static/js/tutorial.js), in the same order onKey
+// below reads them: a whole x, y or z chord before the single dots it contains.
+// The panning keys scroll the text line while the cursor is off and move the
+// cursor while it is on, so they have a name for each.
+const DOTPAD_TUTORIAL_LETTERS = { x: 'axis-x', y: 'axis-y', z: 'axis-z', v: 'cursor', f: 'fit' };
+const DOTPAD_TUTORIAL_DOTS = {
+    0x01: 'dot1',
+    0x08: 'dot4',
+    0x03: 'depth-shallower-1',
+    0x18: 'depth-deeper-1',
+    0x07: 'depth-near',
+    0x38: 'depth-far',
+};
+const DOTPAD_TUTORIAL_TEXT_KEYS = {
+    PanningLeft: 'text-back',
+    PanningRight: 'text-forward',
+};
+const DOTPAD_TUTORIAL_KEYS = {
+    KeyFunction1: 'move-up',
+    KeyFunction4: 'move-down',
+    PanningLeft: 'move-left',
+    PanningRight: 'move-right',
+};
+
+function dotpadTutorialName(currKeyCode, byte6, letter, cursorState) {
+    return DOTPAD_TUTORIAL_LETTERS[letter]
+        || DOTPAD_TUTORIAL_DOTS[byte6]
+        || (cursorState === 'none' ? DOTPAD_TUTORIAL_TEXT_KEYS[currKeyCode] : null)
+        || DOTPAD_TUTORIAL_KEYS[currKeyCode]
+        || 'other';
+}
+
 // --- SDK callbacks ---
 function onMessage(device, dataCode, msg) {
     if (dataCode === DataCodes.Disconnected) {
@@ -311,16 +353,33 @@ function onKey(device, currKeyCode, keyMsg) {
     const byte6 = labelToByte6(label);
     const letter = byte6ToLetter(byte6);
     const cursorState = window.whichCursor ? window.whichCursor() : 'none';
+    // First, before the key does anything: the tutorial may take it as an
+    // answer (dot 1 left, dot 4 right, during the test pattern) or, in Key help
+    // mode, describe it instead of acting on it.
+    if (window.cadTutorial?.captureDeviceKey?.({
+        device: 'dotpad',
+        name: dotpadTutorialName(currKeyCode, byte6, letter, cursorState),
+    })) return;
     const n = 10; // TODO: make this global and dynamic
-    if (
-        typeof window.getCurrentSliceDepth !== 'function' ||
-        typeof window.updateSliceDepth !== 'function' ||
-        typeof window.announceDepthValue !== 'function'
-    ) {
+    if (typeof window.stepSliceDepth !== 'function') {
         console.warn('DotPad depth controls are unavailable because viewer depth helpers are not exposed.');
         return;
     }
 
+    // X, Y and Z spelled as braille chords pick the axis in XYZ mode (#185):
+    // dots 1346, 13456 and 1356, the letters themselves, from the home view, and
+    // the chord for the axis already showing flips it to the other side, as the
+    // same letter pressed again does on the keyboard. Each chord contains shorter ones that mean
+    // something else (dot 1 alone is shallower), so this relies on the SDK
+    // reporting a chord once it is complete, as the "v" chord below already
+    // does. If a sub-chord is seen firing first, decode on key release instead
+    // (SDK 3.0.1+ reports key up with the raw key state).
+    if (letter === 'x' || letter === 'y' || letter === 'z') {
+        if (typeof window.axisCommandFromDevice === 'function') {
+            window.axisCommandFromDevice(letter, 'dotpad');
+        }
+        return;
+    }
     if (letter === 'v'){
         if (typeof window.cycleCursorState === 'function') {
             window.cycleCursorState();
@@ -329,20 +388,50 @@ function onKey(device, currKeyCode, keyMsg) {
         }
         return;
     }
+    // F fits the current slice to the display, as it does on the keyboard.
+    if (letter === 'f'){
+        if (typeof window.fitCurrentViewToDevice === 'function') {
+            window.fitCurrentViewToDevice();
+        }
+        return;
+    }
+    // Dots 1 and 4 step the depth like Page Down and Page Up, through the same
+    // function, so deeper is away from the reader in both modes (#235 review).
     if (byte6 === 0x01){
-        // Go shallower (decrease depth by 100/N)
-        const previousDepth = window.getCurrentSliceDepth();
-        const nextDepth = Math.max(0, previousDepth - 100/n); // TODO: calculate integer value
-        window.updateSliceDepth(nextDepth, false);
-        window.announceDepthValue(nextDepth, previousDepth);
+        // Go shallower by 100/N
+        window.stepSliceDepth(-100/n);
         return;
     }
     if (byte6 === 0x08){
-        // Go deeper (increase depth by 100/N)
-        const previousDepth = window.getCurrentSliceDepth();
-        const nextDepth = Math.min(100, previousDepth + 100/n); // TODO: calculate integer value
-        window.updateSliceDepth(nextDepth, false);
-        window.announceDepthValue(nextDepth, previousDepth);
+        // Go deeper by 100/N
+        window.stepSliceDepth(100/n);
+        return;
+    }
+    // Dots 1 2 and 4 5 are the 1% steps, like Arrow Down and Arrow Up.
+    if (byte6 === 0x03){
+        window.stepSliceDepth(-1);
+        return;
+    }
+    if (byte6 === 0x18){
+        window.stepSliceDepth(1);
+        return;
+    }
+    // Dots 1 2 3 and 4 5 6 are Home and End: the surface nearest the reader and
+    // the far side (#280). The left hand's keys move toward the reader and the
+    // right hand's away, a step, a fine step or all the way.
+    if (byte6 === 0x07){
+        if (typeof window.goToSliceEnd === 'function') window.goToSliceEnd(false);
+        return;
+    }
+    if (byte6 === 0x38){
+        if (typeof window.goToSliceEnd === 'function') window.goToSliceEnd(true);
+        return;
+    }
+    // With the cursor off, the panning keys scroll the text line through a
+    // message longer than it, as a braille display's panning keys do (#154).
+    // With the cursor on they move it, below.
+    if (cursorState === 'none' && DOTPAD_TEXT_SCROLL[currKeyCode]) {
+        scrollTactileText(DOTPAD_TEXT_SCROLL[currKeyCode]);
         return;
     }
     if (typeof window.moveCursor != 'function') return;
@@ -478,7 +567,9 @@ async function sendHexToDotPad(renderParams) {
     try {
         const resp = await fetch(`${SERVER_URL}/render/dotpad-hex`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            // viewer.js's, so the server lets this tab render its own upload.
+            headers: window.uploadSessionHeaders?.({ 'Content-Type': 'application/json' })
+                ?? { 'Content-Type': 'application/json' },
             body: JSON.stringify({ ...renderParams, dotpad_cols: dotpadCols, dotpad_rows: dotpadRows }),
             mode: 'cors',
         });
@@ -496,8 +587,63 @@ async function sendHexToDotPad(renderParams) {
 // Hook into the main render cycle
 window._dotpadOnRender = sendHexToDotPad;
 
+// Put a ready-made graphic on the pins, for the tutorial's test pattern, which
+// the server has already drawn at this display's size. Returns whether it was
+// sent: false with no DotPad connected.
+window._dotpadShowHex = function (graphicHex) {
+    if (!connectedDevice || !graphicHex) return false;
+    sdk.displayGraphicData(String(graphicHex), connectedDevice, DisplayMode.GraphicMode);
+    return true;
+};
+
 
 // --- Send announcements to DotPad ---
+
+// The text line shows one page of the latest announcement at a time. The pages
+// are the braille lines the viewer wrote for it ("Z 31%" for "Z slice at 31
+// percent"), or the spoken message when it wrote none, each broken at spaces
+// into pieces that fit; a word longer than the line, such as a file name, is
+// split. A new announcement starts on its first page, and the panning keys move
+// between pages while the cursor is off (#154).
+let tactileTextPages = [];
+let tactileTextPageIndex = 0;
+
+function buildTactileTextPages(message, cellCount) {
+    const text = String(message || '').replace(/\s+/g, ' ').trim();
+    const pages = [];
+    let remaining = text;
+
+    while (remaining.length > 0) {
+        if (remaining.length <= cellCount) {
+            pages.push(remaining);
+            break;
+        }
+
+        const candidate = remaining.slice(0, cellCount);
+        const nextChar = remaining.slice(cellCount, cellCount + 1);
+
+        if (/\s/.test(nextChar)) {
+            pages.push(candidate);
+            remaining = remaining.slice(cellCount).trimStart();
+            continue;
+        }
+
+        const breakIndex = candidate.lastIndexOf(' ');
+        if (breakIndex > 0) {
+            pages.push(remaining.slice(0, breakIndex));
+            remaining = remaining.slice(breakIndex).trimStart();
+        } else {
+            pages.push(remaining.slice(0, cellCount));
+            remaining = remaining.slice(cellCount).trimStart();
+        }
+    }
+
+    return pages.length ? pages : [''];
+}
+
+function getDotPadTextCellCount() {
+    return connectedDevice?.numberBrailleCellColumns || 20;
+}
 
 function encodeAnnouncementForDotPad(message, cellCount) {
     let hex = '';
@@ -510,12 +656,39 @@ function encodeAnnouncementForDotPad(message, cellCount) {
     return hex;
 }
 
-function sendAnnouncementToDotPad({message}) {
+function renderTactileTextWindow() {
     if (!connectedDevice) return;
 
-    const cellCount = connectedDevice.numberBrailleCellColumns || 20;
-    const textHex = encodeAnnouncementForDotPad(message, cellCount);
+    const cellCount = getDotPadTextCellCount();
+    const visibleText = tactileTextPages[tactileTextPageIndex] || '';
+    const textHex = encodeAnnouncementForDotPad(visibleText, cellCount);
+
     sdk.displayTextData(textHex, connectedDevice, DisplayMode.TextMode);
+}
+
+function setTactileTextLines(lines) {
+    const cellCount = getDotPadTextCellCount();
+    tactileTextPages = lines.flatMap(line => buildTactileTextPages(line, cellCount));
+    tactileTextPageIndex = 0;
+    renderTactileTextWindow();
+}
+
+function scrollTactileText(deltaPages) {
+    if (!tactileTextPages.length) return;
+
+    const maxPageIndex = Math.max(0, tactileTextPages.length - 1);
+    tactileTextPageIndex = Math.max(
+        0,
+        Math.min(maxPageIndex, tactileTextPageIndex + deltaPages)
+    );
+
+    renderTactileTextWindow();
+}
+
+function sendAnnouncementToDotPad({message, braille}) {
+    if (!connectedDevice) return;
+    const lines = Array.isArray(braille) && braille.length ? braille : [message];
+    setTactileTextLines(lines);
 }
 
 window.onTactileAnnouncement = sendAnnouncementToDotPad;

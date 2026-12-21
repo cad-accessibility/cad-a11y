@@ -209,18 +209,18 @@ def test_precompute_cache_brings_the_slice_pixel_counts_back(tmp_path):
 
 
 def test_a_cache_without_the_counts_is_a_miss(tmp_path):
-    """A version-3 file, from before the counts were stored, must be recomputed
+    """A version-4 file, from before the counts were stored, must be recomputed
     rather than half restored. So must a current one that has lost them."""
     cold = _cold_renderer(tmp_path)
     with gzip.open(cold.cache_path, "rt", encoding="utf-8") as fp:
         payload = json.load(fp)
-    assert payload["cache_version"] > 3, (
-        "adding the counts without bumping the version leaves version-3 files "
+    assert payload["cache_version"] > 4, (
+        "adding the counts without bumping the version leaves version-4 files "
         "readable but missing them"
     )
     del payload["slice_pixel_counts"]
 
-    for version in (3, payload["cache_version"]):
+    for version in (4, payload["cache_version"]):
         payload["cache_version"] = version
         with gzip.open(cold.cache_path, "wt", encoding="utf-8") as fp:
             json.dump(payload, fp)

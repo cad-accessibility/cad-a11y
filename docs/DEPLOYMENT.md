@@ -44,30 +44,59 @@ GitLab CI: deploy_research_prod fires -> production server updated
 
 ## Credentials used by the automated mirror
 
-The `mirror-to-gitlab.yml` GitHub Actions workflow authenticates to GitLab using a **project access token**
-called `github-actions-mirror`. SSH is not used because the UW CS GitLab server blocks authentication
+The `mirror-to-gitlab.yml` GitHub Actions workflow authenticates to GitLab using a GitLab **project access token**.
+SSH is not used because the UW CS GitLab server blocks authentication
 from GitHub Actions runner IPs (Azure data-center ranges) on port 22.
 
 The credential chain:
 
-1. **Project access token created on GitLab** — a project-scoped token with `write_repository` access
-   was created at `GitLab repo > Settings > Access Tokens` under the name `github-actions-mirror`
-   (current token ID: `10330`, expires: 2027-06-23).
-   It can push to this repository and nothing else.
+1. **Project access token created on GitLab**: a project-scoped token with `write_repository` access,
+   created at `GitLab repo > Settings > Access Tokens`. It can push to this repository and nothing else.
+   Project access tokens expire, so it has to be rotated before its expiry date.
 
-2. **Token stored as a GitHub Actions secret** — the token value is stored in the GitHub repository
+2. **Token stored as a GitHub Actions secret**: the token value is stored in the GitHub repository
    at `Settings > Secrets and variables > Actions` under the name `GITLAB_HTTPS_TOKEN`.
    GitHub encrypts it at rest. It is only injected into GitHub Actions runner environments and is never
    printed in logs.
 
-3. **Workflow uses the token at runtime** — when `mirror-to-gitlab.yml` runs, it pushes via HTTPS:
+3. **Workflow uses the token at runtime**: when `mirror-to-gitlab.yml` runs, it reads the token from the
+   step's environment and pushes via HTTPS to this URL, without saving it as a git remote:
    ```
    https://oauth2:<GITLAB_HTTPS_TOKEN>@gitlab.cs.washington.edu/make4all/cad-a11y.git
    ```
-   The runner is ephemeral; all credentials are gone when the job finishes.
+   The checkout doesn't keep GitHub's token, and the runner is ephemeral: all credentials are gone when the
+   job finishes.
 
 This is a **service-account credential** not tied to any individual person's GitLab account.
 Individual maintainers use their own personal SSH keys for manual deployments (see below).
+
+### The usage report's password
+
+The workflow reads one more secret, `CAD_A11Y_USAGE_PASSWORD`: the password for `/usage` (see the README's
+"Usage report" section). The password itself never leaves the GitHub runner. The workflow hashes it with
+scrypt and sends the hash, base64-encoded, as a push option
+(`-o ci.variable=CAD_A11Y_USAGE_PASSWORD_HASH_B64=...`), which sets that variable on the GitLab pipelines the
+push starts. Base64 because GitLab expands the `$name` parts of a raw hash. `scripts/docker_compose_build.sh`
+decodes it and `docker-compose.yml` passes it into the container. With the secret unset the workflow sends no
+push option and the report is off.
+
+This only works if GitLab lets the mirror's token set pipeline variables. Check both before relying on it:
+
+- `Settings > CI/CD > Variables > Minimum role to use pipeline variables`. GitLab's default for self-managed
+  projects is Maintainer. A group Owner can switch projects that have never used pipeline variables to
+  "No one allowed" (GitLab 18.4 and later), and only an Owner can change it back from that or from Owner.
+- `Settings > Access Tokens`: the mirror's project access token's role must be at least that minimum.
+
+If either falls short, GitLab refuses the variable ("Insufficient permissions to set pipeline variables")
+and creates no deploy pipeline, while the GitHub push itself succeeds, so the mirror job can stay green with
+nothing deployed. After the first merge that sends the hash, check `CI/CD > Pipelines` for a `master`
+pipeline whose `deploy_research_test` job ran, and after the first release tag, for the tag's
+`deploy_research_prod` job. To stop sending the hash, delete the `CAD_A11Y_USAGE_PASSWORD` secret: the
+workflow then pushes exactly as before.
+
+The hash is visible to anyone who can see the pipeline's variables in GitLab. That is the same exposure the
+study panels' token hashes already have in this repository: scrypt makes guessing a long random password from
+its hash impractical.
 
 ## Manual deployment (using your own GitLab access)
 
@@ -103,6 +132,24 @@ git push gitlab master
 git push gitlab v0.x.y
 ```
 
+A manual push carries no usage-report hash, so the deploy it starts turns `/usage` off. To keep it on, send
+the hash the way the workflow does. The first line asks for the password twice and stops if they differ.
+Your own GitLab role has to meet the minimum role for pipeline variables described above, and the push has to
+carry a new commit or tag: one GitLab already has starts no pipeline.
+
+```bash
+usage_hash="$(python3 -m app.usage_report hash)" && \
+  usage_option="ci.variable=CAD_A11Y_USAGE_PASSWORD_HASH_B64=$(printf '%s' "$usage_hash" | base64 | tr -d '\n')" && \
+  echo "Hash ready."
+```
+
+Once that prints `Hash ready.`, push in the same shell:
+
+```bash
+git push -o "$usage_option" gitlab master    # staging
+git push -o "$usage_option" gitlab v0.x.y    # production
+```
+
 ### Roll back staging
 
 ```bash
@@ -119,38 +166,18 @@ git push gitlab v0.3.0   # last known-good tag
 
 Check GitHub Actions > "Mirror to GitLab" for the failure reason. Common causes:
 
-- The project access token expired or was revoked — rotate it using the script below
-- The token stored in `GITLAB_HTTPS_TOKEN` does not match the active token on GitLab — re-run the rotation script
-- GitLab HTTPS is unreachable from GitHub Actions — check `gitlab.cs.washington.edu` status
+- The project access token expired or was revoked: rotate it (see [Rotating the mirror credentials](#rotating-the-mirror-credentials)).
+- The token stored in `GITLAB_HTTPS_TOKEN` does not match an active token on GitLab: rotate it, which creates a new token and stores it in the secret.
+- GitLab HTTPS is unreachable from GitHub Actions: check `gitlab.cs.washington.edu` status.
+- GitLab's `master` has commits GitHub's doesn't, for example after a fix pushed straight to GitLab: the mirror pushes without force, so GitLab rejects it. Don't force-push either side. Fetch GitLab's `master` and merge it, unchanged, into a branch on GitHub, then merge that branch's PR and re-run the mirror. Its push then fast-forwards GitLab. Cherry-picking the commits instead gives them new hashes, so GitLab still rejects the push.
+- The job is green but nothing deployed: GitLab refused the pipeline variable. See the pipeline-variable settings above.
 
 While the mirror is broken, maintainers can deploy manually using their own GitLab SSH access.
 
 ## Rotating the mirror credentials
 
-Use the script `scripts/replace-deploy-key.sh` to rotate the project access token automatically.
-
-**Dependencies** (install before running):
-- `jq` — `brew install jq`
-- `gh` — `brew install gh`, then `gh auth login`
-- `curl`, `ssh` — already available on macOS and Linux
-
-**Requirements before running:**
-- Your personal SSH key must be registered on your GitLab account:
-  `ssh -T git@gitlab.cs.washington.edu` should greet you by name
-- The `gh` CLI must be logged into a GitHub account with write access to `cad-accessibility/cad-a11y`
-
-```bash
-bash scripts/replace-deploy-key.sh
-```
-
-The script will:
-1. Use your personal GitLab SSH key to obtain a short-lived API token
-2. Create a new project access token called `github-actions-mirror` (expires in 1 year)
-3. Store the new token as the `GITLAB_HTTPS_TOKEN` GitHub Actions secret
-4. Revoke the old `github-actions-mirror` token on GitLab
-5. Revoke the short-lived API token
-
-It prompts for confirmation before making any changes.
+The rotation procedure and its script are in the maintainer runbook on the GitLab project's wiki, which only
+project members can read. Afterwards, re-run "Mirror to GitLab" from the Actions tab.
 
 ## GitLab CI configuration reference
 
@@ -173,7 +200,7 @@ bash scripts/verify_deploy_state.sh
 
 It is read-only and checks the things that have actually broken here before: the container is running and healthy, all five volumes exist, every data directory is writable by the container user, the app can open its database, and uploads are being stored separately from the models that ship with the app. It prints OK or FAIL per check and exits non-zero if any failed.
 
-If it reports more files in the model directory than the image ships, those are left over from before uploads were separated and are visible to every visitor. See the README section on where models are stored.
+If it reports more files in the model directory than the image ships, those are left over from before uploads were separated, or from the removed `/ingest`. `docker-compose.yml` keeps them out of the model list. See the README section on where models are stored.
 
 ## Compose configuration reference
 
@@ -214,9 +241,9 @@ All persistent data is in Docker-managed named volumes, not on the host filesyst
 | --- | --- |
 | `models` | The models that ship with the app, seeded from the image on every start |
 | `uploads` | Models uploaded by visitors |
-| `db` | The usage database, and the study database (`study.db`) |
+| `db` | The usage database (`usage.db`), the email addresses from the welcome dialog (`contacts.db`), each study's database under `studies/`, and the comparison study's (`study.db`) |
 | `renders` | Render output |
-| `logs` | Braille send logs, and per-session study logs under `study/` |
+| `logs` | Braille send logs, each study's session logs under `studies/<slug>/`, and the comparison study's under `study/` |
 
 Two consequences that have caught us out before.
 
@@ -224,21 +251,20 @@ Two consequences that have caught us out before.
 
 **`docker compose down -v` destroys it.** That includes every uploaded model and the entire usage database. Use plain `docker compose down` to stop the app. There is no undo and no copy elsewhere.
 
-**Study data is in there too, and it cannot be regenerated.** A study session is a person's hour; unlike the usage database, losing it means running someone again. It lives in two places, both under volumes covered by the backup command below: `db` holds `study.db`, and `logs/study/` holds the per-session JSONL files. Back both up after every session rather than only before risky operations.
+**Study data is in there too, and it cannot be regenerated.** A study session is a person's hour; unlike the usage database, losing it means running someone again. Each study keeps a database under `db/studies/` and its session logs under `logs/studies/<slug>/`, both covered by the backup command below. Back them up after every session rather than only before risky operations. The comparison study's data is still at `db/study.db` and `logs/study/`, and nothing removes it.
 
-### The study control panel
+### Studies
 
-`/study/control` is open. Opening it starts a session, which is the whole flow: no secret to find, nothing to paste into a URL. A tab owns one session, so a reload continues it and a new tab starts another.
+Which studies a server runs is decided by each study's status in `app/studies/definitions/`, not by anything on the server except the one variable below that servers leave unset. [STUDIES.md](STUDIES.md) has the details. In short:
 
-That does mean anyone who reaches the address can advance a live session, read the answer key, and download a participant's interaction log. To gate it, set a token in `.env` on the server:
+* An open study serves its participant page at `/studies/<slug>` and its control panel at `/studies/<slug>/control`. A closed one serves the panel's data downloads and nothing else. Drafts and retired studies serve nothing, and `/study` is gone.
+* Every panel needs its study's token, entered once in a sign-in form. The token is never in a URL, so it is in no proxy log. A study without a token is refused at start-up, and the start-up log says why.
+* The server never sets a study's token in `.env`; the hash is in the study's definition. `STUDY_CONTROL_TOKEN` no longer does anything and can be removed from a server's `.env`.
+* `CAD_A11Y_OPEN_STUDIES` serves a draft study, for piloting it on a development machine. Leave it unset on the servers. The example study, whose panel token is published, also needs `CAD_A11Y_ALLOW_EXAMPLE_STUDY=1`, which `docker-compose.yml` never passes. Never set it on a server, in the environment or in `.env`: anyone could then sign in to the example's panel and write sessions into the server's volume.
+* A closed study's database is only read. A server that does not have it says so on every download, and creates nothing.
+* `CAD_A11Y_VERSION` is set by `scripts/docker_compose_build.sh` from the pipeline's tag or commit, and every study session records it.
 
-```bash
-STUDY_CONTROL_TOKEN=$(openssl rand -base64 24)
-```
-
-The panel then needs `/study/control?token=…`. It is off unless that variable is set, and setting it changes nothing else about how a session runs.
-
-The participant page at `/study` is always open. It carries a four-character code, shown in the panel, that says which session the browser belongs to — several run at once on one server, and that code is what keeps one participant's interactions out of another's record.
+Getting a study's data off a server needs no shell access: close the study, and download the zip from its panel or with `scripts/download_study_data.sh`.
 
 ### Backing up
 
@@ -268,6 +294,8 @@ docker compose up -d
 ```
 
 Restoring overwrites whatever is in the volume. Take a fresh backup first if the current contents might matter.
+
+To put back one study's database rather than the whole volume, stop the app first, and delete the `-wal` and `-shm` files beside the one being replaced before copying the restored file in. They belong to the old file, and SQLite would read them against the new one.
 
 ## If the site returns 503
 
@@ -299,7 +327,7 @@ A 503 from Apache means the proxy cannot reach the app container. Work outward f
    docker compose exec app sh -c 'ls /project/data/models | wc -l; ls /project/data/uploads | wc -l'
    ```
 
-   The models directory should hold the shipped built-ins plus anything left over from before uploads were separated. `scripts/cleanup_ingest_models.py` reports the leftovers and removes them with `--apply`. See the README section on where models are stored.
+   The models directory should hold the shipped built-ins plus anything left over from before uploads were separated or from the removed `/ingest`. `docker-compose.yml` keeps those out of the model list. `scripts/cleanup_ingest_models.py` reports the leftovers and removes them with `--apply`. See the README section on where models are stored.
 
 ## Contacts
 
