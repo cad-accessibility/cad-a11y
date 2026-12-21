@@ -137,6 +137,14 @@ class NullRecorder:
     def enroll_workshop_participant(self, *_args: Any, **_kwargs: Any) -> None:
         self._seen()
 
+    def mark_team_session(self, *_args: Any, **_kwargs: Any) -> bool:
+        self._seen()
+        return False
+
+    def model_stats(self, *_args: Any, **_kwargs: Any) -> bool:
+        self._seen()
+        return False
+
     def register_model(self, *_args: Any, **_kwargs: Any) -> None:
         self._seen()
 
@@ -211,6 +219,14 @@ class PersistentRecorder:
         self._analytics.save_session_identifier(
             session_id, first_name, consent_given=False, is_workshop=True
         )
+
+    def mark_team_session(self, session_id: str, is_team: bool) -> bool:
+        # Which browser, never who (#325): the flag sits on the session alone.
+        return bool(self._analytics.save_session_team(session_id, is_team))
+
+    def model_stats(self, filename: str, stats: dict[str, Any]) -> bool:
+        # Only onto an upload that was registered (db.save_model_stats).
+        return bool(self._analytics.save_model_stats(filename, stats))
 
     def register_model(
         self,
