@@ -92,7 +92,7 @@ from flask import (
     stream_with_context,
 )
 
-from .. import limits
+from .. import limits, sse
 from . import export, protocol, registry, tokens
 from .registry import StudyRuntime
 from .store import LEGACY_AXIS_RENDER_COLUMNS, idle_timeout_seconds, now
@@ -1474,6 +1474,9 @@ def _stream(runtime: StudyRuntime, role: str, session: dict[str, Any] | None) ->
     if slots and not slots.take(client):
         return jsonify({"status": "error", "message": "Too many open streams."}), 503
 
+    # Read now: the generator runs after this returns.
+    environ = request.environ
+
     def generate():
         client_queue: _queue_module.Queue[str] = _queue_module.Queue(maxsize=32)
         subscriber = {"queue": client_queue, "role": role, "study_session_id": session_id}
@@ -1486,11 +1489,7 @@ def _stream(runtime: StudyRuntime, role: str, session: dict[str, Any] | None) ->
                 else _participant_state(runtime, session)
             )
             yield f"data: {json.dumps(initial)}\n\n"
-            while True:
-                try:
-                    yield client_queue.get(timeout=25)
-                except _queue_module.Empty:
-                    yield ": heartbeat\n\n"  # keep the connection alive through proxies
+            yield from sse.messages(client_queue, environ)
         finally:
             with runtime.subscribers_lock:
                 if subscriber in runtime.subscribers:
@@ -1502,7 +1501,6 @@ def _stream(runtime: StudyRuntime, role: str, session: dict[str, Any] | None) ->
         headers={
             "Cache-Control": "no-cache",
             "X-Accel-Buffering": "no",
-            "Connection": "keep-alive",
         },
     )
     if slots:
