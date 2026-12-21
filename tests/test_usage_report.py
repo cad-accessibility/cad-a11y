@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
+import csv
 import hashlib
+import io
 import itertools
 import json
 import os
@@ -11,7 +13,9 @@ import re
 import sqlite3
 import subprocess
 import sys
+import zipfile
 from collections import Counter
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -846,12 +850,13 @@ def test_rendering_choices_name_only_what_the_viewer_sends(usage_db):
 
     choices = _section(_build(usage_db), "Rendering choices")
 
-    assert _rows(_chart(choices, "View")) == {
-        "Top (z+)": 1,
-        "Front (y-)": 1,
-        "Other": 2,
-        "(not recorded)": 2,
-    }
+    assert [chart["title"] for chart in choices["charts"]] == [
+        "Render mode",
+        "Layout",
+        "Input source",
+        "Depth",
+        "Zoom",
+    ]
     assert _rows(_chart(choices, "Render mode")) == {
         "Filled": 3,
         "Other": 1,
@@ -919,10 +924,7 @@ def _renderer_mapping(method, name):
     return ast.literal_eval(assignment.value)
 
 
-def test_the_views_and_render_modes_are_the_ones_the_renderer_reads():
-    assert usage_report.RENDERER_VIEWS == _renderer_mapping(
-        "_map_view_name", "view_mapping"
-    )
+def test_the_render_modes_are_the_ones_the_renderer_reads():
     assert usage_report.RENDERER_MODES == _renderer_mapping(
         "_map_render_mode", "mode_mapping"
     )
@@ -1091,23 +1093,71 @@ def test_axis_lines_reach_three_to_one_against_the_background():
 # ---------------------------------------------------------------------------
 
 
-def test_a_span_over_ninety_days_is_shown_by_week(usage_db):
+def _renders_for(session, count, at=DEFAULT_AT, minutes=0):
+    """``count`` renders by ``session``, the last ``minutes`` after the first."""
+    start = datetime.fromisoformat(at)
+    return [
+        {
+            "session_id": session,
+            "created_at": (
+                start + timedelta(minutes=minutes * i / max(count - 1, 1))
+            ).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        for i in range(count)
+    ]
+
+
+def test_the_report_leads_with_weekly_use(usage_db):
     _sessions(usage_db, S1)
-    _renders(
-        usage_db,
-        [
-            {"created_at": "2026-01-05T10:00:00Z"},
-            {"created_at": "2026-05-01T10:00:00Z"},
-        ],
-    )
+    _renders(usage_db, [{"created_at": "2026-01-05T10:00:00Z"}])
+    _renders(usage_db, [{"created_at": "2026-02-02T10:00:00Z"}])
 
-    section = _section(_build(usage_db), "Activity over time")
+    document = _build(usage_db)
 
-    chart = section["charts"][0]
-    assert chart["title"] == "Active sessions per week"
-    assert chart["rows"][0][0] == "2026-W02" and chart["rows"][-1][0] == "2026-W18"
-    assert len(chart["rows"]) == 17
-    assert "ISO week" in section["summary"]
+    assert document["sections"][0]["title"] == "Weekly use"
+    chart = _chart(document["sections"][0], "Active sessions per week")
+    assert chart["columns"][:6] == [
+        "ISO week",
+        "Active sessions",
+        "New sessions",
+        "Abandoned sessions",
+        "Renders",
+        "Interaction events",
+    ]
+    # The renders' weeks, through the week the session was created, gaps included.
+    assert _labels(chart)[0] == "2026-W02" and _labels(chart)[-1] == "2026-W10"
+    assert len(chart["rows"]) == 9
+
+
+def test_abandoned_sessions_are_counted_apart_from_real_use(usage_db):
+    threshold = usage_report.ABANDONED_BELOW_RENDERS
+    _sessions(usage_db, S1, S2, S3)
+    # S1 reaches the threshold over 10 minutes; S2 stops one render short; S3 only clicks.
+    _renders(usage_db, _renders_for(S1, threshold, minutes=10))
+    _renders(usage_db, _renders_for(S2, threshold - 1, minutes=2))
+    _events(usage_db, [(S1, "export", {"format": "pdf"}), (S3, "export", {"format": "pdf"})])
+
+    weekly = _section(_build(usage_db), "Weekly use")
+
+    assert _tile(weekly, "Sessions in real use") == 1
+    assert _tile(weekly, "Abandoned sessions") == 2
+    assert _tile(weekly, "Median minutes from first to last activity") == 10.0
+    assert _tile(weekly, "Median renders per session") == threshold
+    week = _chart(weekly, "Active sessions per week")["rows"][0]
+    assert week == ["2026-W10", 1, 3, 2, threshold, 1, 10.0, threshold]
+    assert f"fewer than {threshold} renders" in weekly["summary"]
+
+
+def test_a_week_with_only_abandoned_sessions_has_no_median(usage_db):
+    _sessions(usage_db, S1)
+    _renders(usage_db, _renders_for(S1, 1))
+
+    weekly = _section(_build(usage_db), "Weekly use")
+
+    assert _chart(weekly, "Active sessions per week")["rows"] == [
+        ["2026-W10", 0, 1, 1, 0, 0, "none", "none"]
+    ]
+    assert _tile(weekly, "Median renders per session") == "none"
 
 
 def test_section_dwell_noise_is_left_out(usage_db):
@@ -1136,36 +1186,24 @@ def test_section_dwell_noise_is_left_out(usage_db):
     assert "4 section dwell times" in interaction["summary"]
 
 
-def test_activity_is_charted_by_hour_and_weekday(usage_db):
-    _sessions(usage_db, S1)
-    _renders(
-        usage_db,
-        [
-            {"created_at": "2026-03-02T10:15:00Z"},
-            {"created_at": "2026-03-02T10:45:00Z"},
-            {"created_at": "2026-03-04T23:00:00Z"},
-        ],
-    )
+def test_what_the_team_does_not_use_is_gone(usage_db):
+    _seed(usage_db)
 
-    section = _section(_build(usage_db), "When people use it")
+    document = _build(usage_db)
 
-    hours = _chart(section, "Activity by hour of day (UTC)")
-    assert len(hours["rows"]) == 24
-    assert {k: v for k, v in _rows(hours).items() if v} == {"10:00": 2, "23:00": 1}
-    weekdays = _chart(section, "Activity by weekday (UTC)")
-    assert _labels(weekdays)[0] == "Monday" and len(weekdays["rows"]) == 7
-    assert {k: v for k, v in _rows(weekdays).items() if v} == {
-        "Monday": 2,
-        "Wednesday": 1,
-    }
+    titles = [section["title"] for section in document["sections"]]
+    assert "When people use it" not in titles and "Activity over time" not in titles
+    assert "View" not in [
+        chart["title"] for chart in _section(document, "Rendering choices")["charts"]
+    ]
 
 
 def test_the_session_span_is_named_for_what_it_measures(usage_db):
     _seed(usage_db)
 
-    engagement = _section(_build(usage_db), "Engagement")
+    weekly = _section(_build(usage_db), "Weekly use")
 
-    assert _tile(engagement, "Median minutes from first to last activity") is not None
+    assert _tile(weekly, "Median minutes from first to last activity") is not None
 
 
 # ---------------------------------------------------------------------------
@@ -1357,3 +1395,219 @@ def test_histogram_edges_near_the_largest_double_stay_finite(usage_db, low, high
 
     assert sum(row[1] for row in depth["rows"]) == 2
     assert not any("inf" in label for label in _labels(depth))
+
+
+# ---------------------------------------------------------------------------
+# Where a session started
+# ---------------------------------------------------------------------------
+
+
+def _entry_path(path, session_id):
+    conn = sqlite3.connect(path)
+    try:
+        return conn.execute(
+            "SELECT entry_path FROM sessions WHERE id = ?", (session_id,)
+        ).fetchone()[0]
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize(
+    ("sent", "kept"),
+    [
+        ("/workshop", "/workshop"),
+        ("/viewer/", "/viewer"),
+        ("/", "/"),
+        ("/workshop?name=Alicia", None),
+        ("/studies/x", None),
+        (None, None),
+        (["/"], None),
+    ],
+)
+def test_a_new_session_keeps_only_the_page_it_started_on(client, usage_db, sent, kept):
+    client.post("/session/identify", json={"consent": True, "entry_path": sent})
+    session_id = client.get_cookie("cad_session").value
+
+    assert _entry_path(usage_db, session_id) == kept
+
+
+def test_a_returning_session_keeps_the_page_it_first_started_on(client, usage_db):
+    client.post("/session/identify", json={"consent": True, "entry_path": "/workshop"})
+    client.post("/session/identify", json={"consent": True, "entry_path": "/viewer"})
+
+    assert _entry_path(usage_db, client.get_cookie("cad_session").value) == "/workshop"
+
+
+def test_an_older_database_gets_the_entry_path_column(tmp_path, monkeypatch):
+    old = tmp_path / "usage.db"
+    conn = sqlite3.connect(old)
+    conn.execute(
+        "CREATE TABLE sessions (id TEXT PRIMARY KEY, identifier TEXT, consent_given INTEGER,"
+        " is_workshop INTEGER DEFAULT 0, created_at DATETIME, last_seen_at DATETIME)"
+    )
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(db_module, "DB_PATH", old)
+    db_module._local.__dict__.clear()
+    db_module._contacts_local.__dict__.clear()
+
+    db_module.init_db()
+    db_module.upsert_session(S1, "/demo")
+
+    assert _entry_path(old, S1) == "/demo"
+    db_module._local.__dict__.clear()
+    db_module._contacts_local.__dict__.clear()
+
+
+def test_the_report_splits_sessions_by_where_they_started(usage_db):
+    _sessions(usage_db, S1, S2, S3)
+    conn = sqlite3.connect(usage_db)
+    conn.executemany(
+        "UPDATE sessions SET entry_path = ? WHERE id = ?",
+        [("/workshop", S1), ("/", S2), ("Jane", S3)],
+    )
+    conn.commit()
+    conn.close()
+    _renders(usage_db, _renders_for(S1, usage_report.ABANDONED_BELOW_RENDERS))
+
+    chart = _chart(
+        _section(_build(usage_db), "Where sessions start"),
+        "Sessions by the page they started on",
+    )
+
+    assert chart["rows"] == [["/", 1, 0, 1], ["/workshop", 1, 1, 0], ["Other", 1, 0, 1]]
+
+
+# ---------------------------------------------------------------------------
+# The CSV export
+# ---------------------------------------------------------------------------
+
+
+def _unzip(data):
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        return {
+            name: list(csv.DictReader(io.StringIO(archive.read(name).decode())))
+            for name in archive.namelist()
+        }
+
+
+def test_the_csv_export_needs_the_password(client, usage_db, enabled):
+    assert client.get("/usage.zip").status_code == 401
+    assert client.get("/usage.zip", headers=_basic("wrong")).status_code == 401
+
+
+def test_the_csv_export_has_one_file_per_view(client, usage_db, enabled):
+    _seed(usage_db)
+
+    response = client.get("/usage.zip", headers=AUTH)
+
+    assert response.status_code == 200
+    assert response.mimetype == "application/zip"
+    assert "attachment" in response.headers["Content-Disposition"]
+    files = _unzip(response.data)
+    assert sorted(files) == ["events.csv", "renders.csv", "sessions.csv", "uploads.csv"]
+    assert len(files["sessions.csv"]) == 4
+    assert len(files["renders.csv"]) == 4
+    assert len(files["events.csv"]) == 15
+    assert len(files["uploads.csv"]) == 2
+    assert "view" not in files["renders.csv"][0]
+
+
+def test_the_csv_export_holds_no_identifier_or_upload_name(client, usage_db, enabled):
+    _seed(usage_db)
+
+    for path in ("/usage.zip", "/usage.zip?workshop=exclude"):
+        files = _unzip(client.get(path, headers=AUTH).data)
+        text = json.dumps(files)
+        leaked = [value for value in PRIVATE_VALUES if value in text]
+        assert not leaked, f"{path} holds {leaked}"
+        for rows in files.values():
+            assert not {"identifier", "filename", "original_name", "sha256"} & set(rows[0])
+
+
+def test_csv_session_keys_join_the_files_within_one_download(usage_db):
+    _seed(usage_db)
+
+    files = _unzip(usage_report.export_zip(usage_db))
+
+    keys = [row["session"] for row in files["sessions.csv"]]
+    assert keys == ["1", "2", "3", "4"]
+    # DISTINCTIVE was created first and made the first render and the first upload.
+    assert files["renders.csv"][0]["session"] == "1"
+    assert files["uploads.csv"][0]["session"] == "1"
+    assert {row["session"] for row in files["events.csv"]} <= set(keys)
+
+
+def test_csv_excludes_workshop_sessions_when_asked(client, usage_db, enabled):
+    _seed(usage_db)
+
+    files = _unzip(client.get("/usage.zip?workshop=exclude", headers=AUTH).data)
+
+    assert len(files["sessions.csv"]) == 3
+    assert {row["is_workshop"] for row in files["sessions.csv"]} == {"0"}
+    assert len(files["renders.csv"]) == 3
+
+
+def test_csv_values_follow_the_reports_rules(usage_db):
+    _sessions(usage_db, S1, S2)
+    _renders(
+        usage_db,
+        [
+            {"input_source": "=HYPERLINK(1)", "render_mode": "Jane"},
+            {"input_source": "=HYPERLINK(1)", "session_id": S2},
+            {"input_source": "Jane Doe", "depth": "Jane", "zoom": float("inf")},
+        ],
+    )
+    conn = sqlite3.connect(usage_db)
+    conn.execute("UPDATE sessions SET entry_path = '/workshop' WHERE id = ?", (S1,))
+    conn.commit()
+    conn.close()
+
+    files = _unzip(usage_report.export_zip(usage_db))
+
+    renders = files["renders.csv"]
+    assert [row["render_mode"] for row in renders] == ["Other", "Filled", "Filled"]
+    # Two sessions sent the formula, so it is shown, but never as a formula.
+    assert renders[0]["input_source"] == "'=HYPERLINK(1)"
+    assert renders[2]["input_source"] == "Other"
+    assert renders[2]["depth"] == "" and renders[2]["zoom"] == ""
+    assert {row["entry_path"] for row in files["sessions.csv"]} == {
+        "/workshop",
+        "(not recorded)",
+    }
+    assert "Jane" not in json.dumps(files)
+
+
+def test_a_missing_database_exports_empty_files(tmp_path):
+    files = _unzip(usage_report.export_zip(tmp_path / "nowhere.db"))
+
+    assert sorted(files) == ["events.csv", "renders.csv", "sessions.csv", "uploads.csv"]
+    assert all(rows == [] for rows in files.values())
+
+
+def test_exporting_leaves_the_database_untouched(client, usage_db, enabled):
+    _seed(usage_db)
+    before = _files_digest(usage_db)
+
+    assert client.get("/usage.zip", headers=AUTH).status_code == 200
+
+    assert _files_digest(usage_db) == before
+
+
+def test_the_page_links_to_the_csv_export(client, usage_db, enabled):
+    html = client.get("/usage?workshop=exclude", headers=AUTH).get_data(as_text=True)
+
+    assert 'href="/usage.zip?workshop=exclude"' in html
+
+
+def test_a_database_sqlite_cannot_read_answers_503_for_the_export(
+    client, tmp_path, monkeypatch, enabled
+):
+    unreadable = tmp_path / "usage.db"
+    unreadable.write_bytes(b"not a database" * 100)
+    monkeypatch.setattr(db_module, "DB_PATH", unreadable)
+
+    response = client.get("/usage.zip", headers=AUTH)
+
+    assert response.status_code == 503
+    assert response.get_data(as_text=True) == "The usage database could not be read.\n"

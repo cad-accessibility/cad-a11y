@@ -197,8 +197,8 @@ class PersistentRecorder:
         self._print_writer(params, result, image)
 
     # -- identity -----------------------------------------------------------
-    def touch_session(self, session_id: str) -> None:
-        self._analytics.upsert_session(session_id)
+    def touch_session(self, session_id: str, entry_path: Any = None) -> None:
+        self._analytics.upsert_session(session_id, entry_path)
 
     def identify_session(self, session_id: str, *, consent: bool) -> None:
         self._analytics.save_session_consent(session_id, consent_given=consent)

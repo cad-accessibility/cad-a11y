@@ -74,6 +74,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     identifier    TEXT,
     consent_given INTEGER,
     is_workshop   INTEGER DEFAULT 0,
+    entry_path    TEXT,
     created_at    DATETIME DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     last_seen_at  DATETIME DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );
@@ -215,6 +216,8 @@ def _migrate(conn: sqlite3.Connection) -> int:
     session_cols = {row["name"] for row in conn.execute("PRAGMA table_info(sessions)")}
     if "is_workshop" not in session_cols:
         conn.execute("ALTER TABLE sessions ADD COLUMN is_workshop INTEGER DEFAULT 0")
+    if "entry_path" not in session_cols:
+        conn.execute("ALTER TABLE sessions ADD COLUMN entry_path TEXT")
     return _move_emails_to_contacts(conn, session_cols)
 
 
@@ -336,10 +339,28 @@ def _backfill_render_mode_labels(conn: sqlite3.Connection) -> None:
 # Session management
 # ---------------------------------------------------------------------------
 
-def upsert_session(session_id: str) -> dict[str, Any]:
-    """Insert new session or refresh last_seen_at for a returning visitor. Returns the row."""
+# The pages a session can start on, the only values sessions.entry_path holds.
+ENTRY_PATHS = ("/", "/viewer", "/workshop", "/demo")
+
+
+def entry_path(path: Any) -> str | None:
+    """``path`` as one of ENTRY_PATHS, or None for anything else."""
+    if not isinstance(path, str):
+        return None
+    path = path.rstrip("/") or "/"
+    return path if path in ENTRY_PATHS else None
+
+
+def upsert_session(session_id: str, path: Any = None) -> dict[str, Any]:
+    """Insert new session or refresh last_seen_at for a returning visitor. Returns the row.
+
+    ``path`` is the page the browser was on, kept only when the row is new and
+    only as one of ENTRY_PATHS, so it says where the session started."""
     conn = _get_conn()
-    conn.execute("INSERT OR IGNORE INTO sessions (id) VALUES (?)", (session_id,))
+    conn.execute(
+        "INSERT OR IGNORE INTO sessions (id, entry_path) VALUES (?, ?)",
+        (session_id, entry_path(path)),
+    )
     conn.execute(
         "UPDATE sessions SET last_seen_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?",
         (session_id,),

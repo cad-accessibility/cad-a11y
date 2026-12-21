@@ -2471,7 +2471,7 @@ def session_identify():
 
     session_id = _get_or_create_session_id()  # reuse a valid cookie or mint a new UUID
     recorder = recording.current()
-    recorder.touch_session(session_id)
+    recorder.touch_session(session_id, data.get("entry_path"))
     recorder.identify_session(session_id, consent=bool(consent))
     if email:
         recorder.add_contact(email)

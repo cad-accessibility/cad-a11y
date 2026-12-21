@@ -3,9 +3,10 @@
 ``build_report`` reads usage.db and returns a ``Report``: a list of sections,
 each a short summary, some headline numbers and some charts. ``render_html``
 turns one into a self-contained page (inline CSS and SVG, no script, nothing
-fetched) and ``report_to_json`` into plain data. ``app.usage_routes`` serves
-both behind a password; ``python -m app.usage_report hash`` makes the hash of
-that password.
+fetched) and ``report_to_json`` into plain data. ``export_zip`` gives the rows
+behind it as one CSV file per view. ``app.usage_routes`` serves all three
+behind a password; ``python -m app.usage_report hash`` makes the hash of that
+password.
 
 What it reads, and what it cannot
 ---------------------------------
@@ -15,7 +16,8 @@ older database lacks reads as empty or NULL, so no section needs to know which
 version of the schema it is looking at. A column that could identify someone
 (``sessions.identifier``, an upload's names and hash) is not in any view, so no
 section can show it. Session ids are in the views, to count and join on, and
-never become a label.
+never become a label. The CSV export replaces each with a number that holds
+only within one download.
 
 A value the browser chose (a key, an export format, a section's name) is shown
 only when the app itself could have sent it or, for the few where the app keeps
@@ -29,8 +31,10 @@ built-in model; anything else may be an uploaded file's name, and reads
 from __future__ import annotations
 
 import argparse
+import csv
 import getpass
 import html
+import io
 import itertools
 import json
 import logging
@@ -38,8 +42,10 @@ import math
 import sqlite3
 import statistics
 import sys
+import zipfile
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from operator import itemgetter
@@ -48,6 +54,7 @@ from typing import Any
 from urllib.parse import quote
 
 from . import tutorial_lessons
+from .db import ENTRY_PATHS
 from .studies import tokens
 
 logger = logging.getLogger(__name__)
@@ -132,15 +139,7 @@ EVENT_TYPES = (
     "model_select",
     "tutorial",
 )
-# CADComparisonRenderer._map_view_name and _map_render_mode.
-RENDERER_VIEWS = {
-    "z+": "top",
-    "z-": "bottom",
-    "y-": "front",
-    "y+": "back",
-    "x-": "right",
-    "x+": "left",
-}
+# CADComparisonRenderer._map_render_mode.
 RENDERER_MODES = {
     "outline": "outline",
     "x-ray": "x-ray",
@@ -219,18 +218,12 @@ def _fields() -> dict[str, _Field]:
         "key": _Field(known(SHORTCUT_KEYS)),
         "action": _Field(known(sorted(EVENT_ACTIONS))),
         "lesson": _Field(known(lesson["id"] for lesson in tutorial_lessons.LESSONS)),
-        "view": _Field(
-            {
-                token: f"{name.capitalize()} ({token})"
-                for token, name in RENDERER_VIEWS.items()
-            },
-            casefold=True,
-        ),
         "render_mode": _Field(
             {wire: _MODE_LABELS[mode] for wire, mode in RENDERER_MODES.items()},
             casefold=True,
         ),
         "layout_mode": _Field(known(LAYOUTS), casefold=True),
+        "entry_path": _Field(known(ENTRY_PATHS)),
         "input_source": _Field(),
         "format": _Field(),
         "device_type": _Field(),
@@ -316,11 +309,64 @@ class _Events:
                 self.lessons[key("lesson", data.get("lesson")), action].add(session_id)
 
 
+# A session with fewer renders than this is abandoned and left out of the
+# real-use numbers. A proposal from the 2026-12-14 meeting (#221).
+ABANDONED_BELOW_RENDERS = 5
+
+
+@dataclass
+class _Session:
+    """One session: when it started, where, and what it did."""
+
+    created: date | None = None
+    entry_path: Any = None
+    renders: int = 0
+    events: int = 0
+    first: datetime | None = None
+    last: datetime | None = None
+    dates: set[date] = field(default_factory=set)
+    # (ISO week, "r" or "e") -> renders or events that week
+    weekly: Counter = field(default_factory=Counter)
+
+    def saw(self, kind: str, at: datetime | None) -> None:
+        if kind == "r":
+            self.renders += 1
+        else:
+            self.events += 1
+        if at is None:
+            return
+        self.first = min(self.first or at, at)
+        self.last = max(self.last or at, at)
+        self.dates.add(at.date())
+        self.weekly[_iso_week(at.date()), kind] += 1
+
+    @property
+    def active(self) -> bool:
+        return bool(self.renders or self.events)
+
+    @property
+    def abandoned(self) -> bool:
+        return self.renders < ABANDONED_BELOW_RENDERS
+
+    @property
+    def minutes(self) -> float:
+        if self.first is None or self.last is None:
+            return 0.0
+        return (self.last - self.first).total_seconds() / 60
+
+    @property
+    def week(self) -> str | None:
+        """The week it started: its first activity, else when it was created."""
+        start = self.first.date() if self.first else self.created
+        return _iso_week(start) if start else None
+
+
 @dataclass(frozen=True)
 class Context:
     exclude_workshop: bool
     fields: dict[str, _Field]
     events: _Events
+    sessions: dict[str, _Session]
 
 
 # ---------------------------------------------------------------------------
@@ -329,12 +375,14 @@ class Context:
 
 # view name -> (table, the columns it exposes)
 _VIEWS = {
-    "s": ("sessions", ("id", "consent_given", "is_workshop", "created_at")),
+    "s": (
+        "sessions",
+        ("id", "consent_given", "is_workshop", "entry_path", "created_at"),
+    ),
     "r": (
         "render_stats",
         (
             "session_id",
-            "view",
             "render_mode",
             "depth",
             "zoom",
@@ -401,6 +449,32 @@ def _read_events(
     return events
 
 
+def _read_sessions(conn: sqlite3.Connection) -> dict[str, _Session]:
+    sessions: defaultdict[str, _Session] = defaultdict(_Session)
+    for session_id, created, path in conn.execute(
+        "SELECT id, created_at, entry_path FROM s WHERE id IS NOT NULL"
+    ):
+        sessions[session_id].created = _date(created)
+        sessions[session_id].entry_path = path
+    for session_id, at, kind in conn.execute(
+        "SELECT session_id, created_at, 'r' FROM r WHERE session_id IS NOT NULL"
+        " UNION ALL SELECT session_id, created_at, 'e' FROM e WHERE session_id IS NOT NULL"
+    ):
+        sessions[session_id].saw(kind, _datetime(at))
+    return dict(sessions)
+
+
+@contextmanager
+def _open(path: Path, exclude_workshop: bool) -> Iterator[sqlite3.Connection]:
+    """A read-only connection to usage.db with the four views made."""
+    conn = sqlite3.connect(f"file:{quote(str(path.resolve()))}?mode=ro", uri=True)
+    try:
+        _create_views(conn, exclude_workshop)
+        yield conn
+    finally:
+        conn.close()
+
+
 def build_report(
     db_path: str | Path,
     *,
@@ -422,15 +496,11 @@ def build_report(
             ),
         )
     try:
-        conn = sqlite3.connect(f"file:{quote(str(path.resolve()))}?mode=ro", uri=True)
-        try:
-            _create_views(conn, exclude_workshop)
+        with _open(path, exclude_workshop) as conn:
             fields = _fields()
             events = _read_events(conn, fields, frozenset(builtin_names))
-            ctx = Context(exclude_workshop, fields, events)
+            ctx = Context(exclude_workshop, fields, events, _read_sessions(conn))
             sections = tuple(builder(conn, ctx) for builder in SECTIONS)
-        finally:
-            conn.close()
     except sqlite3.Error as error:
         # A corrupt file, or a WAL database whose -shm a read-only connection
         # cannot create.
@@ -602,129 +672,117 @@ def overview(conn: sqlite3.Connection, ctx: Context) -> Section:
     return Section("Overview", summary, (), tiles)
 
 
-def activity_over_time(conn: sqlite3.Connection, ctx: Context) -> Section:
-    title = "Activity over time"
+def _median(values: list[float]) -> Value:
+    return round(statistics.median(values), 1) if values else "none"
 
-    def per_day(sql: str) -> dict[date, int]:
-        counts: dict[date, int] = defaultdict(int)
-        for day, count in conn.execute(sql):
-            parsed = _date(day)
-            if parsed:
-                counts[parsed] += count
-        return counts
 
-    renders = per_day("SELECT substr(created_at, 1, 10), COUNT(*) FROM r GROUP BY 1")
-    events = per_day("SELECT substr(created_at, 1, 10), COUNT(*) FROM e GROUP BY 1")
-    new = per_day("SELECT substr(created_at, 1, 10), COUNT(*) FROM s GROUP BY 1")
-    active_pairs = conn.execute(
-        f"SELECT DISTINCT substr(created_at, 1, 10), session_id FROM ({_ACTIVITY}) WHERE session_id IS NOT NULL"
-    ).fetchall()
-    all_days = set(renders) | set(events) | set(new)
-    if not all_days:
+def weekly_use(conn: sqlite3.Connection, ctx: Context) -> Section:
+    title = "Weekly use"
+    sessions = ctx.sessions.values()
+    days = {day for session in sessions for day in session.dates} | {
+        session.created for session in sessions if session.created
+    }
+    if not days:
         return Section(title, "No activity recorded.")
 
-    first, last = min(all_days), max(all_days)
-    span = (last - first).days + 1
-    weekly = span > 90
-    bin_of: Callable[[date], str] = _iso_week if weekly else date.isoformat
-    bins = list(dict.fromkeys(bin_of(day) for day in _days(first, last)))
-    totals = {name: Counter() for name in ("new", "renders", "events")}
-    for name, counts in (("new", new), ("renders", renders), ("events", events)):
-        for day, count in counts.items():
-            totals[name][bin_of(day)] += count
-    active: dict[str, set] = defaultdict(set)
-    for day, session_id in active_pairs:
-        parsed = _date(day)
-        if parsed:
-            active[bin_of(parsed)].add(session_id)
+    real = [session for session in sessions if session.active and not session.abandoned]
+    abandoned = [session for session in sessions if session.abandoned]
+    new = Counter(_iso_week(s.created) for s in sessions if s.created)
+    gave_up = Counter(session.week for session in abandoned)
+    active: Counter = Counter()
+    counts: Counter = Counter()
+    started: defaultdict[str, list[_Session]] = defaultdict(list)
+    for session in real:
+        counts.update(session.weekly)
+        active.update({week for week, _ in session.weekly})
+        started[session.week].append(session)
 
+    weeks = dict.fromkeys(_iso_week(day) for day in _days(min(days), max(days)))
     rows = tuple(
-        (b, len(active[b]), totals["new"][b], totals["renders"][b], totals["events"][b])
-        for b in bins
+        (
+            week,
+            active[week],
+            new[week],
+            gave_up[week],
+            counts[week, "r"],
+            counts[week, "e"],
+            _median([session.minutes for session in started[week]]),
+            _median([session.renders for session in started[week]]),
+        )
+        for week in weeks
     )
-    unit = "week" if weekly else "day"
     busiest = max(rows, key=lambda row: row[1])
-    idle = sum(1 for row in rows if not (row[1] or row[2]))
     caption = (
-        f"The busiest {unit} was {busiest[0]}, with {busiest[1]:,} active sessions."
-        f" {idle:,} of {len(rows):,} {unit}s had no activity."
+        f"The busiest week was {busiest[0]}, with {busiest[1]:,} active sessions in real use."
+        if busiest[1]
+        else "No session has reached real use yet."
     )
     chart = Chart(
-        f"Active sessions per {unit}",
+        "Active sessions per week",
         caption,
         "columns",
         rows,
         "Active sessions",
         (
-            "Week" if weekly else "Day (UTC)",
+            "ISO week",
             "Active sessions",
             "New sessions",
+            "Abandoned sessions",
             "Renders",
             "Interaction events",
+            "Median minutes from first to last activity",
+            "Median renders per session",
         ),
     )
-    summary = f"From {first.isoformat()} to {last.isoformat()} (UTC), {span:,} days."
-    if weekly:
-        summary += " Shown by ISO week, because the span is longer than 90 days."
-    return Section(title, summary, (chart,))
+    tiles = (
+        ("Sessions in real use", len(real)),
+        ("Abandoned sessions", len(abandoned)),
+        ("Median minutes from first to last activity", _median([s.minutes for s in real])),
+        ("Median renders per session", _median([s.renders for s in real])),
+    )
+    summary = (
+        f"A session with fewer than {ABANDONED_BELOW_RENDERS} renders is abandoned:"
+        f" {len(abandoned):,} of {len(ctx.sessions):,} sessions were. Active sessions,"
+        " renders, interaction events and the medians count only the rest, the"
+        " sessions in real use, so sessions that never got going do not pull them down."
+        " A session counts as active in each week it did something. Abandoned"
+        " sessions and the medians go by the week a session started. New sessions"
+        " counts every session created that week."
+    )
+    return Section(title, summary, (chart,), tiles)
 
 
-_WEEKDAYS = (
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-    "Friday",
-    "Saturday",
-    "Sunday",
-)
-
-
-def when_people_use_it(conn: sqlite3.Connection, ctx: Context) -> Section:
-    title = "When people use it"
-    hours = Counter()
-    for hour, count in conn.execute(
-        f"SELECT substr(created_at, 12, 2), COUNT(*) FROM ({_ACTIVITY}) GROUP BY 1"
-    ):
-        if str(hour).isdigit() and 0 <= int(hour) < 24:
-            hours[int(hour)] += count
-    weekdays = Counter()
-    for day, count in conn.execute(
-        f"SELECT substr(created_at, 1, 10), COUNT(*) FROM ({_ACTIVITY}) GROUP BY 1"
-    ):
-        parsed = _date(day)
-        if parsed:
-            weekdays[_WEEKDAYS[parsed.weekday()]] += count
-    total = sum(hours.values())
-    if not total:
-        return Section(title, "No activity recorded.")
-
-    hour_rows = tuple((f"{hour:02d}:00", hours[hour]) for hour in range(24))
-    top_hour = max(hour_rows, key=lambda row: row[1])
-    weekday_rows = tuple((name, weekdays[name]) for name in _WEEKDAYS)
-    top_day = max(weekday_rows, key=lambda row: row[1])
-    unit = "renders and events"
-    charts = (
-        Chart(
-            "Activity by hour of day (UTC)",
-            f"The busiest hour is {top_hour[0]} UTC: {top_hour[1]:,} of {total:,} {unit} ({_pct(top_hour[1], total)}).",
-            "columns",
-            hour_rows,
-            "Renders and events",
-            ("Hour (UTC)", "Renders and events"),
-        ),
-        Chart(
-            "Activity by weekday (UTC)",
-            f"The busiest day is {top_day[0]}: {top_day[1]:,} of {sum(weekdays.values()):,} {unit}"
-            f" ({_pct(top_day[1], sum(weekdays.values()))}).",
-            "columns",
-            weekday_rows,
-            "Renders and events",
-            ("Weekday", "Renders and events"),
-        ),
+def entry_paths(conn: sqlite3.Connection, ctx: Context) -> Section:
+    title = "Where sessions start"
+    if not ctx.sessions:
+        return Section(title, "No sessions recorded.")
+    path = ctx.fields["entry_path"]
+    counts: defaultdict[str, Counter] = defaultdict(Counter)
+    for session in ctx.sessions.values():
+        label = path.label(path.saw(session.entry_path, None))
+        counts[label]["sessions"] += 1
+        counts[label]["abandoned" if session.abandoned else "real"] += 1
+    order = {label: index for index, label in enumerate(ENTRY_PATHS)}
+    rows = tuple(
+        (label, count["sessions"], count["real"], count["abandoned"])
+        for label, count in sorted(
+            counts.items(), key=lambda item: (order.get(item[0], len(order)), item[0])
+        )
     )
     return Section(
-        title, "Every render and interaction event, by when it happened.", charts
+        title,
+        "The page a session was on when it was created. Sessions from before this"
+        " was recorded read (not recorded).",
+        (
+            Chart(
+                "Sessions by the page they started on",
+                _lead(tuple(sorted(rows, key=_rank)), "where most sessions started", "sessions"),
+                "hbar",
+                rows,
+                "Sessions",
+                ("Page", "Sessions", "In real use", "Abandoned"),
+            ),
+        ),
     )
 
 
@@ -747,36 +805,15 @@ _MINUTE_BUCKETS = (
 
 def engagement(conn: sqlite3.Connection, ctx: Context) -> Section:
     title = "Engagement"
-    renders = dict(
-        conn.execute(
-            "SELECT session_id, COUNT(*) FROM r WHERE session_id IS NOT NULL GROUP BY 1"
-        )
-    )
-    spans = conn.execute(
-        f"""SELECT session_id, MIN(created_at), MAX(created_at), COUNT(DISTINCT substr(created_at, 1, 10))
-            FROM ({_ACTIVITY}) WHERE session_id IS NOT NULL GROUP BY 1"""
-    ).fetchall()
-    if not spans:
+    active = [session for session in ctx.sessions.values() if session.active]
+    if not active:
         return Section(title, "No active sessions recorded.")
 
-    render_counts = [renders.get(session_id, 0) for session_id, *_ in spans]
-    minutes = []
-    for _, first, last, _ in spans:
-        start, end = _datetime(first), _datetime(last)
-        minutes.append((end - start).total_seconds() / 60 if start and end else 0.0)
-    returning = sum(1 for *_, days in spans if days >= 2)
-    render_rows = _bucket_rows(render_counts, _RENDER_BUCKETS)
-    minute_rows = _bucket_rows(minutes, _MINUTE_BUCKETS)
+    returning = sum(1 for session in active if len(session.dates) >= 2)
+    render_rows = _bucket_rows([s.renders for s in active], _RENDER_BUCKETS)
+    minute_rows = _bucket_rows([s.minutes for s in active], _MINUTE_BUCKETS)
     tiles = (
-        ("Active sessions", len(spans)),
-        (
-            "Median renders per active session",
-            round(statistics.median(render_counts), 1),
-        ),
-        (
-            "Median minutes from first to last activity",
-            round(statistics.median(minutes), 1),
-        ),
+        ("Active sessions", len(active)),
         ("Returning sessions", returning),
     )
     charts = (
@@ -798,15 +835,16 @@ def engagement(conn: sqlite3.Connection, ctx: Context) -> Section:
         ),
     )
     summary = (
-        f"A session is active once it has a render or an event. {returning:,} of {len(spans):,}"
-        f" ({_pct(returning, len(spans))}) were active on two or more days."
+        f"Every active session, abandoned ones included, so the threshold of"
+        f" {ABANDONED_BELOW_RENDERS} renders can be checked against the first chart."
+        f" A session is active once it has a render or an event. {returning:,} of {len(active):,}"
+        f" ({_pct(returning, len(active))}) were active on two or more days."
     )
     return Section(title, summary, charts, tiles)
 
 
 _RENDER_CHOICES = (
     ("render_mode", "Render mode"),
-    ("view", "View"),
     ("layout_mode", "Layout"),
     ("input_source", "Input source"),
 )
@@ -1175,15 +1213,101 @@ def uploads(conn: sqlite3.Connection, ctx: Context) -> Section:
 
 
 SECTIONS: tuple[Callable[[sqlite3.Connection, Context], Section], ...] = (
+    weekly_use,
     overview,
-    activity_over_time,
-    when_people_use_it,
+    entry_paths,
     engagement,
     rendering_choices,
     interaction,
     tutorial_funnel,
     uploads,
 )
+
+
+# ---------------------------------------------------------------------------
+# CSV
+# ---------------------------------------------------------------------------
+
+# file name -> (query on the views, columns, what each column after the
+# session holds: "time", "number" or the name of its _Field)
+_EXPORTS = {
+    "sessions.csv": (
+        "SELECT id, created_at, entry_path, consent_given, is_workshop FROM s ORDER BY created_at, id",
+        ("session", "created_at", "entry_path", "consent_given", "is_workshop"),
+        ("time", "entry_path", "number", "number"),
+    ),
+    "renders.csv": (
+        "SELECT session_id, created_at, render_mode, layout_mode, input_source, depth, zoom FROM r ORDER BY created_at",
+        ("session", "created_at", "render_mode", "layout_mode", "input_source", "depth", "zoom"),
+        ("time", "render_mode", "layout_mode", "input_source", "number", "number"),
+    ),
+    "events.csv": (
+        "SELECT session_id, created_at, event_type FROM e ORDER BY created_at",
+        ("session", "created_at", "event_type"),
+        ("time", "event_type"),
+    ),
+    "uploads.csv": (
+        "SELECT session_id, uploaded_at, deleted_at, file_size FROM u ORDER BY uploaded_at",
+        ("session", "uploaded_at", "deleted_at", "file_size"),
+        ("time", "time", "number"),
+    ),
+}
+
+
+def _cell(kind: str, value: Any) -> Value:
+    """A finite number or a timestamp the database wrote, else blank."""
+    if kind == "time":
+        return value if _datetime(value) else ""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value if math.isfinite(value) else ""
+    return ""
+
+
+def export_zip(db_path: str | Path, *, exclude_workshop: bool = False) -> bytes:
+    """The rows of the four views as CSV files in a zip, read without writing.
+
+    Columns a browser fills in go through the same ``_Field`` rules as the
+    report, and each session id becomes a number that means something only
+    within this one zip."""
+    # Here, not at the top: studies.export brings in what the hash command must not need.
+    from .studies.export import spreadsheet_safe
+
+    path = Path(db_path)
+    tables: dict[str, list[tuple[Any, ...]]] = {name: [] for name in _EXPORTS}
+    fields = _fields()
+    if path.is_file():
+        with _open(path, exclude_workshop) as conn:
+            for name, (sql, _, kinds) in _EXPORTS.items():
+                for session_id, *rest in conn.execute(sql):
+                    tables[name].append(
+                        (
+                            session_id,
+                            [
+                                fields[kind].saw(value, session_id)
+                                if kind in fields
+                                else _cell(kind, value)
+                                for kind, value in zip(kinds, rest, strict=True)
+                            ],
+                        )
+                    )
+    keys: dict[str, int] = {}
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, (_, columns, kinds) in _EXPORTS.items():
+            text = io.StringIO()
+            writer = csv.writer(text)
+            writer.writerow(columns)
+            for session_id, cells in tables[name]:
+                key = keys.setdefault(session_id, len(keys) + 1) if session_id else ""
+                writer.writerow(
+                    [key]
+                    + [
+                        spreadsheet_safe(fields[kind].label(cell) if kind in fields else cell)
+                        for kind, cell in zip(kinds, cells, strict=True)
+                    ]
+                )
+            archive.writestr(name, text.getvalue())
+    return buffer.getvalue()
 
 
 # ---------------------------------------------------------------------------
@@ -1332,10 +1456,12 @@ def render_html(report: Report) -> str:
         scope = "Workshop sessions are excluded."
         toggle = '<a href="/usage">Include workshop sessions</a>'
         json_link = "/usage.json?workshop=exclude"
+        zip_link = "/usage.zip?workshop=exclude"
     else:
         scope = "Workshop sessions are included."
         toggle = '<a href="/usage?workshop=exclude">Exclude workshop sessions</a>'
         json_link = "/usage.json"
+        zip_link = "/usage.zip"
     contents = "".join(
         f'<li><a href="#section-{index}">{_esc(section.title)}</a></li>'
         for index, section in enumerate(report.sections, 1)
@@ -1353,7 +1479,8 @@ def render_html(report: Report) -> str:
         '<a class="skip" href="#report">Skip to the report</a>\n'
         "<header><h1>CAD A11y usage report</h1>"
         f'<p class="meta">Generated {_esc(report.generated_at)}. All times are UTC. {scope}</p>'
-        f'<p>{toggle}. <a href="{json_link}">The same report as JSON</a>.</p></header>\n'
+        f'<p>{toggle}. <a href="{json_link}">The same report as JSON</a>.'
+        f' <a href="{zip_link}">The rows behind it as CSV files, in a zip</a>.</p></header>\n'
         f'<nav aria-labelledby="contents-title"><h2 id="contents-title">Contents</h2><ol>{contents}</ol></nav>\n'
         f'<main id="report">{sections}</main>\n</body>\n</html>\n'
     )

@@ -1167,6 +1167,8 @@
                     body: JSON.stringify({
                         email: email || null,
                         consent: action === 'accept',
+                        // The path alone, never the query: /workshop?name= carries a name.
+                        entry_path: location.pathname,
                     }),
                 }).then(function (res) {
                     if (res.ok) {

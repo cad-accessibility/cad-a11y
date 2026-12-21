@@ -1,4 +1,4 @@
-"""/usage and /usage.json: the usage report, behind a password.
+"""/usage, /usage.json and /usage.zip: the usage report and its rows, behind a password.
 
 The password's scrypt hash comes from ``CAD_A11Y_USAGE_PASSWORD_HASH``, made by
 ``python -m app.usage_report hash``. With no hash, or one that is not well
@@ -23,6 +23,7 @@ import contextlib
 import json
 import math
 import os
+import sqlite3
 import threading
 import time
 from collections import deque
@@ -141,12 +142,16 @@ def _builtin_names() -> frozenset[str]:
     )
 
 
+def _exclude_workshop() -> bool:
+    return request.args.get("workshop") == "exclude"
+
+
 def _report() -> usage_report.Report:
     # A read, not a recording: build_report opens its own read-only connection
     # to the file, so it goes around the recorder the way no write may.
     return usage_report.build_report(
         db.DB_PATH,
-        exclude_workshop=request.args.get("workshop") == "exclude",
+        exclude_workshop=_exclude_workshop(),
         builtin_names=_builtin_names(),
     )
 
@@ -160,4 +165,19 @@ def usage_page() -> Response:
 def usage_json() -> Response:
     return Response(
         json.dumps(usage_report.report_to_json(_report())), mimetype="application/json"
+    )
+
+
+@usage_bp.get("/usage.zip")
+def usage_zip() -> Response:
+    try:
+        data = usage_report.export_zip(db.DB_PATH, exclude_workshop=_exclude_workshop())
+    except sqlite3.Error:
+        return Response(
+            "The usage database could not be read.\n", 503, mimetype="text/plain"
+        )
+    return Response(
+        data,
+        mimetype="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="cad-a11y-usage.zip"'},
     )
