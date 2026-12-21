@@ -1257,7 +1257,8 @@ _EXPORTS = {
 def _cell(kind: str, value: Any) -> Value:
     """A finite number or a timestamp the database wrote, else blank."""
     if kind == "time":
-        return value if _datetime(value) else ""
+        parsed = _datetime(value)
+        return parsed.strftime("%Y-%m-%dT%H:%M:%SZ") if parsed else ""
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return value if math.isfinite(value) else ""
     return ""

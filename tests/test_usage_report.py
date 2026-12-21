@@ -54,6 +54,7 @@ def _basic(password, username="anyone"):
 
 
 AUTH = _basic(PASSWORD)
+ROUTES = ("/usage", "/usage.json", "/usage.zip")
 
 
 @pytest.fixture()
@@ -312,7 +313,7 @@ def test_report_is_not_served_without_a_well_formed_hash(
     else:
         monkeypatch.setenv(ENV, configured)
 
-    for path in ("/usage", "/usage.json"):
+    for path in ROUTES:
         response = client.get(path, headers=_basic(configured or "x"))
         assert response.status_code == 404, path
 
@@ -336,7 +337,7 @@ def test_bad_credentials_get_a_basic_challenge_and_no_report(
     client, usage_db, enabled, headers
 ):
     _seed(usage_db)
-    for path in ("/usage", "/usage.json"):
+    for path in ROUTES:
         response = client.get(path, headers=headers)
         assert response.status_code == 401, path
         assert (
@@ -463,7 +464,7 @@ def test_every_usage_route_is_closed_to_demo_requests(client, usage_db, enabled)
 
 def test_a_demo_request_is_refused(client, usage_db, enabled):
     _seed(usage_db)
-    for path in ("/usage", "/usage.json"):
+    for path in ROUTES:
         response = client.get(path, headers={**AUTH, recording.DEMO_HEADER: "1"})
         assert response.status_code == 404, path
         assert "Render" not in response.get_data(as_text=True)
@@ -1292,7 +1293,7 @@ def test_a_hash_whose_cost_cannot_be_computed_turns_the_report_off(
 ):
     monkeypatch.setenv(ENV, HUGE_N_HASH)
 
-    for path in ("/usage", "/usage.json"):
+    for path in ROUTES:
         assert client.get(path, headers=AUTH).status_code == 404, path
 
 
@@ -1438,6 +1439,9 @@ def _entry_path(path, session_id):
         ("/viewer/", "/viewer"),
         ("/", "/"),
         ("/workshop?name=Alicia", None),
+        ("", None),
+        ("///", None),
+        ("//viewer", None),
         ("/studies/x", None),
         (None, None),
         (["/"], None),
@@ -1629,3 +1633,20 @@ def test_a_database_sqlite_cannot_read_answers_503_for_the_export(
 
     assert response.status_code == 503
     assert response.get_data(as_text=True) == "The usage database could not be read.\n"
+
+
+@pytest.mark.parametrize(
+    "stored",
+    ["2026-01-01T10:00:00Z\n=SUM(1,1)", "2026-01-01T10:00:00Z,extra", "2026-01-01T10:00:00Jane"],
+)
+def test_a_csv_timestamp_is_written_from_its_parsed_value(usage_db, stored):
+    conn = sqlite3.connect(usage_db)
+    conn.execute(
+        "INSERT INTO sessions (id, consent_given, created_at) VALUES (?, 1, ?)", (S1, stored)
+    )
+    conn.commit()
+    conn.close()
+
+    files = _unzip(usage_report.export_zip(usage_db))
+
+    assert files["sessions.csv"][0]["created_at"] == "2026-01-01T10:00:00Z"
