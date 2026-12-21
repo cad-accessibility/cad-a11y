@@ -2826,10 +2826,11 @@ def _close_thread_db_connections(_error) -> None:
 # tab holds one thread for its /events stream, and a study participant's page two
 # (/events and the study's /stream), for as long as the page is open and until
 # waitress sees its connection close. Once every thread holds a stream, every
-# other request waits, /health included. A parked thread costs little, so the
-# pool is sized well above the pages expected at once. A render waiting for
-# render_lock holds a thread too.
-SERVER_THREADS = 256
+# other request waits, /health included. So the pool is every stream the limits
+# in limits.py let open at once, and 112 threads more for the control panels,
+# which those limits leave out, and for ordinary requests. A render waiting for
+# render_lock holds a thread too. A parked thread costs little.
+SERVER_THREADS = limits.STREAMS.total + limits.STUDY_STREAMS.total + 112
 SERVER_OPTIONS = {
     "threads": SERVER_THREADS,
     # Pages keep streams open and poll on other connections. Past the limit, new

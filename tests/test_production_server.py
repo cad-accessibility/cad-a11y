@@ -47,6 +47,13 @@ def test_connections_leave_room_for_every_thread():
     assert server.SERVER_OPTIONS["connection_limit"] >= 2 * server.SERVER_OPTIONS["threads"]
 
 
+def test_the_streams_the_limits_allow_leave_threads_for_other_requests():
+    # Each open stream holds a thread, so a pool no larger than the caps would
+    # hang the site before the caps refused anyone.
+    streams = server.limits.STREAMS.total + server.limits.STUDY_STREAMS.total
+    assert server.SERVER_OPTIONS["threads"] >= streams + 100
+
+
 def test_an_oversized_body_is_bounded_but_flask_still_answers_just_over_the_limit():
     """Waitress stores a whole body before the app sees it, for every open
     connection. Its limit sits just above Flask's, so a body just over Flask's
@@ -73,7 +80,7 @@ def through_waitress(tmp_path, monkeypatch):
     db_module._local.__dict__.clear()
     db_module._contacts_local.__dict__.clear()
     db_module.init_db()
-    # The production options with a small pool: 256 threads per test would pile up.
+    # The production options with a small pool: 512 threads per test would pile up.
     options = {**server.SERVER_OPTIONS, "threads": 4}
     listener = waitress.create_server(server.app, host="127.0.0.1", port=0, **options)
 

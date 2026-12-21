@@ -236,7 +236,7 @@ The `uploads` volume and `UPLOAD_MODEL_DIR` are newer than their advice. They ke
 ## How many people it serves at once
 
 The app runs under [waitress](https://docs.pylonsproject.org/projects/waitress/), a production WSGI server,
-in one process with 256 threads (`SERVER_THREADS` in `app/server.py`). Pages that stay open hold threads:
+in one process with 512 threads (`SERVER_THREADS` in `app/server.py`). Pages that stay open hold threads:
 
 | Page | Threads held |
 | --- | --- |
@@ -246,9 +246,13 @@ in one process with 256 threads (`SERVER_THREADS` in `app/server.py`). Pages tha
 
 A page keeps its threads while it is open, and until waitress sees its connection close after it closes or
 reloads. Behind Apache that can take until the next heartbeat, up to 25 seconds, when Apache's own write to the
-browser fails. So the pool serves about 250 viewer tabs, or about 120 study participants, at once.
+browser fails.
 
-When every thread is taken, every other request waits until one frees: page loads, renders and `/health`. The
+`app/limits.py` caps the streams open at once: 300 `/events` streams in all and 60 from one address (`MAX_STREAMS`
+and `MAX_STREAMS_PER_CLIENT`), and 100 participant streams across the studies. Past a cap a new stream gets a 503. The pool is
+sized from those caps with 112 threads to spare, so streams alone, control panels aside, cannot fill it.
+
+If every thread is taken all the same, every other request waits until one frees: page loads, renders and `/health`. The
 container log shows waitress's `Task queue depth` warning. Docker then marks the container unhealthy, and the
 `unless-stopped` restart policy does not restart an unhealthy container, so the site stays stuck until pages
 close. A deploy made while more pages are open than there are threads can fail the same way, when they all
@@ -258,7 +262,7 @@ Renders are a separate limit: they queue behind one lock, so each waits for ever
 many threads there are. A render waiting its turn holds a thread too, so a burst of renders on top of many open
 pages fills the pool sooner than the table says.
 
-To serve more pages, raise `SERVER_THREADS`; the connection limit in `SERVER_OPTIONS` follows it. Do not run more than one
+To serve more pages, raise `MAX_STREAMS`; `SERVER_THREADS` and the connection limit in `SERVER_OPTIONS` follow it. Do not run more than one
 process: the render caches, the model warm-up queue and the `/events` clients all live in the one process.
 
 ## Where data lives
