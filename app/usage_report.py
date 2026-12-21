@@ -730,8 +730,8 @@ def weekly_use(conn: sqlite3.Connection, ctx: Context) -> Section:
             "Abandoned sessions",
             "Renders",
             "Interaction events",
-            "Median minutes from first to last activity",
-            "Median renders per session",
+            "Median minutes from first to last activity, sessions started that week",
+            "Median renders, sessions started that week",
         ),
     )
     tiles = (
@@ -1237,9 +1237,9 @@ _EXPORTS = {
         ("time", "entry_path", "number", "number"),
     ),
     "renders.csv": (
-        "SELECT session_id, created_at, render_mode, layout_mode, input_source, depth, zoom FROM r ORDER BY created_at",
-        ("session", "created_at", "render_mode", "layout_mode", "input_source", "depth", "zoom"),
-        ("time", "render_mode", "layout_mode", "input_source", "number", "number"),
+        "SELECT session_id, created_at, render_mode, layout_mode, depth, zoom FROM r ORDER BY created_at",
+        ("session", "created_at", "render_mode", "layout_mode", "depth", "zoom"),
+        ("time", "render_mode", "layout_mode", "number", "number"),
     ),
     "events.csv": (
         "SELECT session_id, created_at, event_type FROM e ORDER BY created_at",
@@ -1266,12 +1266,9 @@ def _cell(kind: str, value: Any) -> Value:
 def export_zip(db_path: str | Path, *, exclude_workshop: bool = False) -> bytes:
     """The rows of the four views as CSV files in a zip, read without writing.
 
-    Columns a browser fills in go through the same ``_Field`` rules as the
-    report, and each session id becomes a number that means something only
-    within this one zip."""
-    # Here, not at the top: studies.export brings in what the hash command must not need.
-    from .studies.export import spreadsheet_safe
-
+    Only columns with a fixed list of values are exported, through the same
+    ``_Field`` rules as the report, so no cell holds text anyone typed. Each
+    session id becomes a number that means something only within this one zip."""
     path = Path(db_path)
     tables: dict[str, list[tuple[Any, ...]]] = {name: [] for name in _EXPORTS}
     fields = _fields()
@@ -1302,7 +1299,7 @@ def export_zip(db_path: str | Path, *, exclude_workshop: bool = False) -> bytes:
                 writer.writerow(
                     [key]
                     + [
-                        spreadsheet_safe(fields[kind].label(cell) if kind in fields else cell)
+                        fields[kind].label(cell) if kind in fields else cell
                         for kind, cell in zip(kinds, cells, strict=True)
                     ]
                 )

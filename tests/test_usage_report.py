@@ -1148,6 +1148,25 @@ def test_abandoned_sessions_are_counted_apart_from_real_use(usage_db):
     assert f"fewer than {threshold} renders" in weekly["summary"]
 
 
+def test_a_session_counts_as_active_in_each_week_and_in_the_median_of_its_first(
+    usage_db,
+):
+    threshold = usage_report.ABANDONED_BELOW_RENDERS
+    _sessions(usage_db, S1)
+    # Monday of week 10, then Monday of week 11.
+    _renders(usage_db, _renders_for(S1, threshold - 1, minutes=0))
+    _renders(usage_db, _renders_for(S1, 1, at="2026-03-09T10:00:00Z"))
+
+    weekly = _section(_build(usage_db), "Weekly use")
+
+    rows = _chart(weekly, "Active sessions per week")["rows"]
+    assert rows == [
+        ["2026-W10", 1, 1, 0, threshold - 1, 0, 10080.0, threshold],
+        ["2026-W11", 1, 0, 0, 1, 0, "none", "none"],
+    ]
+    assert "started that week" in _chart(weekly, "Active sessions per week")["columns"][-1]
+
+
 def test_a_week_with_only_abandoned_sessions_has_no_median(usage_db):
     _sessions(usage_db, S1)
     _renders(usage_db, _renders_for(S1, 1))
@@ -1553,9 +1572,9 @@ def test_csv_values_follow_the_reports_rules(usage_db):
     _renders(
         usage_db,
         [
-            {"input_source": "=HYPERLINK(1)", "render_mode": "Jane"},
-            {"input_source": "=HYPERLINK(1)", "session_id": S2},
-            {"input_source": "Jane Doe", "depth": "Jane", "zoom": float("inf")},
+            {"input_source": "jane@example.com", "render_mode": "Jane"},
+            {"input_source": "jane@example.com", "session_id": S2},
+            {"depth": "Jane", "zoom": float("inf")},
         ],
     )
     conn = sqlite3.connect(usage_db)
@@ -1567,15 +1586,14 @@ def test_csv_values_follow_the_reports_rules(usage_db):
 
     renders = files["renders.csv"]
     assert [row["render_mode"] for row in renders] == ["Other", "Filled", "Filled"]
-    # Two sessions sent the formula, so it is shown, but never as a formula.
-    assert renders[0]["input_source"] == "'=HYPERLINK(1)"
-    assert renders[2]["input_source"] == "Other"
+    assert "input_source" not in renders[0]
     assert renders[2]["depth"] == "" and renders[2]["zoom"] == ""
     assert {row["entry_path"] for row in files["sessions.csv"]} == {
         "/workshop",
         "(not recorded)",
     }
-    assert "Jane" not in json.dumps(files)
+    text = json.dumps(files)
+    assert "Jane" not in text and "jane@example.com" not in text
 
 
 def test_a_missing_database_exports_empty_files(tmp_path):
