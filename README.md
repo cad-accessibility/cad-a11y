@@ -131,7 +131,7 @@ Where it starts by itself is one table, `TUTORIAL_ROUTES` in `static/js/tutorial
 |---|---|---|---|
 | `/viewer` | yes | yes | yes |
 | `/demo` | no | yes | no (demo storage resets on every load) |
-| `/workshop`, `?ui=simple` | no | no | no |
+| `/workshop?model=`, `?ui=simple` | no | no | no |
 | `/study` | no | no | no (it has its own onboarding) |
 
 `?tutorial=start` starts it on any path that offers it (a facilitator at a demo station, for
@@ -411,13 +411,17 @@ UPLOAD_MODEL_DIR=/some/writable/path docker compose up
 
 ### Cleaning up a server that predates the split
 
-On a deployment where uploads used to share the built-in directory, participant files accumulated there and are treated as public. To see what is affected:
+On a deployment where uploads used to share the built-in directory, participant files accumulated there. Under `docker-compose.yml` they are no longer listed, but the files are still on disk. To see what is affected:
 
 ```bash
 docker compose exec app python scripts/cleanup_ingest_models.py
 ```
 
 That reports only. Re-run with `--apply` to delete. It never touches anything shipped in `builtin_models/`, and it warns about models that share a stem, since a stem names one model to the client.
+
+## Limits on the public server
+
+Anyone can reach the viewer, so the server bounds what one caller can cost it: upload size and total (`MAX_UPLOAD_MB`, `MAX_UPLOAD_TOTAL_MB`, `MAX_UPLOAD_FILES`), upload age (`UPLOAD_RETENTION_DAYS`, 30), request rates, open event streams, request bodies and image sizes. `.env.example` lists the settings. Under `docker-compose.yml` only the models shipped in `builtin_models/` are public; any other file in the models directory is ignored (`CAD_A11Y_SHIPPED_MODELS_ONLY`).
 
 ## Usage report
 

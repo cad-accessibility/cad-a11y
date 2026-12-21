@@ -10,8 +10,8 @@ sign-in page, cookie or session to build, and the prompt is one screen readers
 already know. The username is ignored. The check is ``tokens.verify``, the one
 the study panels use, with its cache of passwords that have verified and its
 limit on how many checks run at once. After ``FAILURE_LIMIT`` wrong passwords
-within ``FAILURE_WINDOW`` seconds, every password is refused with 429 until the
-oldest of them is that old, so guessing runs at that rate and costs no scrypt.
+from one address within ``FAILURE_WINDOW`` seconds, every password from there is refused with 429 until the
+oldest is that old, so guessing runs at that rate and costs no scrypt.
 
 Not registered on a demo station, and every path in ``usage_bp`` is closed to
 demo requests on any other server (``_bind_recorder_for_request`` in server.py).
@@ -31,7 +31,7 @@ from pathlib import Path
 
 from flask import Blueprint, Response, abort, request
 
-from . import db, usage_report
+from . import db, limits, usage_report
 from .studies import tokens
 
 HASH_ENV = "CAD_A11Y_USAGE_PASSWORD_HASH"
@@ -52,7 +52,9 @@ FAILURE_WINDOW = 60
 usage_bp = Blueprint("usage", __name__)
 
 _now: Callable[[], float] = time.monotonic
-_failures: deque[float] = deque()
+# By caller's address, so guessers cannot lock the owner out. What they can try
+# between them is still held down by tokens.verify's limit on checks at once.
+_failures: dict[str, deque[float]] = {}
 _failures_lock = threading.Lock()
 
 _builtin_dir: Callable[[], Path] = (
@@ -89,11 +91,16 @@ def _require_password():
         else None
     )
     if password:
+        client = limits.client_key(request)
         with _failures_lock:
-            while _failures and _now() - _failures[0] >= FAILURE_WINDOW:
-                _failures.popleft()
-            if len(_failures) >= FAILURE_LIMIT:
-                wait = FAILURE_WINDOW - (_now() - _failures[0])
+            for key, times in list(_failures.items()):
+                while times and _now() - times[0] >= FAILURE_WINDOW:
+                    times.popleft()
+                if not times:
+                    del _failures[key]
+            mine = _failures.get(client, ())
+            if len(mine) >= FAILURE_LIMIT:
+                wait = FAILURE_WINDOW - (_now() - mine[0])
                 return Response(
                     "Too many wrong passwords. Try again later.\n",
                     429,
@@ -102,11 +109,11 @@ def _require_password():
                 )
             # Counted before the check, so attempts sent at once cannot all pass.
             attempt = _now()
-            _failures.append(attempt)
+            _failures.setdefault(client, deque()).append(attempt)
     if tokens.verify(password, expected):
         if password:
-            with _failures_lock, contextlib.suppress(ValueError):
-                _failures.remove(attempt)
+            with _failures_lock, contextlib.suppress(KeyError, ValueError):
+                _failures[client].remove(attempt)
         return None
     return Response(
         "Authentication required.\n",
