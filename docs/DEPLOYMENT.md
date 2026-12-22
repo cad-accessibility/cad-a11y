@@ -72,8 +72,7 @@ Individual maintainers use their own personal SSH keys for manual deployments (s
 
 ### The usage report's password
 
-The workflow reads one more secret, `CAD_A11Y_USAGE_PASSWORD`: the password for `/usage` (see the README's
-"Usage report" section). The password itself never leaves the GitHub runner. The workflow hashes it with
+The workflow reads one more secret, `CAD_A11Y_USAGE_PASSWORD`: the usage report's password. The password itself never leaves the GitHub runner. The workflow hashes it with
 scrypt and sends the hash, base64-encoded, as a push option
 (`-o ci.variable=CAD_A11Y_USAGE_PASSWORD_HASH_B64=...`), which sets that variable on the GitLab pipelines the
 push starts. Base64 because GitLab expands the `$name` parts of a raw hash. `scripts/docker_compose_build.sh`
@@ -132,7 +131,7 @@ git push gitlab master
 git push gitlab v0.x.y
 ```
 
-A manual push carries no usage-report hash, so the deploy it starts turns `/usage` off. To keep it on, send
+A manual push carries no usage-report hash, so the deploy it starts turns the report off. To keep it on, send
 the hash the way the workflow does. The first line asks for the password twice and stops if they differ.
 Your own GitLab role has to meet the minimum role for pipeline variables described above, and the push has to
 carry a new commit or tag: one GitLab already has starts no pipeline.

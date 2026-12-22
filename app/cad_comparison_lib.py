@@ -291,6 +291,41 @@ def _decimate_for_display(mesh):
     return simplified if len(simplified.faces) > 0 else mesh
 
 
+def measure_mesh(mesh) -> dict:
+    """How complex a model is, measured as uploaded: after the load's repairs and
+    before _decimate_for_display, so the numbers describe the file, not the copy
+    the display draws (#326).
+
+    Lengths are in the file's own units, which a file does not state, so they
+    compare models made the same way rather than across tools. Each value is
+    measured on its own and left out if it cannot be: a model that will not give
+    one up still loads, and still reports the rest.
+    """
+    stats: dict = {}
+    measures = {
+        "face_count": lambda: int(len(mesh.faces)),
+        "vertex_count": lambda: int(len(mesh.vertices)),
+        "extents": lambda: [float(v) for v in mesh.extents],
+        "body_count": lambda: int(mesh.body_count),
+        "is_watertight": lambda: bool(mesh.is_watertight),
+        "surface_area": lambda: float(mesh.area),
+    }
+    for name, measure in measures.items():
+        try:
+            stats[name] = measure()
+        except Exception:
+            continue
+    if stats.get("is_watertight"):
+        # Only a closed surface has a volume; on an open one the number is noise.
+        try:
+            stats["volume"] = abs(float(mesh.volume))
+        except Exception:
+            pass
+    if "face_count" in stats:
+        stats["simplified"] = stats["face_count"] > MAX_RENDER_FACES
+    return stats
+
+
 # Six-dot computer braille: see _draw_axis_label.
 _AXIS_LETTER_DOTS = {"x": [1, 3, 4, 6], "y": [1, 3, 4, 5, 6], "z": [1, 3, 5, 6]}
 
@@ -340,6 +375,8 @@ class CADComparisonRenderer:
         self.after_model_path = after_model_path
         self.shapes = []
         self.bbox = None
+        # The model as uploaded, before simplifying for display (measure_mesh).
+        self.source_stats = None
         # How normalising moved the model, so its origin can still be found: see
         # _load_models and to_render_space.
         self.model_scale = 1.0
@@ -420,6 +457,8 @@ class CADComparisonRenderer:
         fix_inversion(mesh)
         fix_winding(mesh)
         #stitch(mesh)
+        if self.source_stats is None:
+            self.source_stats = measure_mesh(mesh)
         return _decimate_for_display(mesh)
 
     def _load_models(self):

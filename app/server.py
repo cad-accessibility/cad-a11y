@@ -810,7 +810,31 @@ def _build_renderer(model_path: Path) -> CADComparisonRenderer:
         # simplified workshop viewer can't reach, so it's kicked off lazily
         # (CADComparisonRenderer._get_zoom_filtered_slice_profile) on first
         # actual use instead of unconditionally here.
-        return CADComparisonRenderer(str(model_path), str(model_path))
+        renderer = CADComparisonRenderer(str(model_path), str(model_path))
+    _record_upload_stats(model_path, renderer)
+    return renderer
+
+
+def _record_upload_stats(model_path: Path, renderer: CADComparisonRenderer) -> None:
+    """Keep how complex an uploaded model is, measured by the load just done (#326).
+
+    Usually runs on the warm-up thread, outside any request, so it goes to the
+    process's recorder: null on a demo station. A demo request's upload on any
+    other server was never registered, and db.save_model_stats only fills in a
+    row that exists, so it records nothing either. Built-in models are not
+    uploads and are not measured.
+    """
+    stats = getattr(renderer, "source_stats", None)
+    if not stats:
+        return
+    try:
+        Path(model_path).resolve().relative_to(UPLOAD_DIR.resolve())
+    except ValueError:
+        return
+    try:
+        recording.current().model_stats(Path(model_path).name, stats)
+    except Exception as err:
+        _log(f"Could not record model stats for {Path(model_path).name}: {err}")
 
 
 def _forget_renderer(model_path: Path) -> None:
@@ -2470,7 +2494,7 @@ def session_identify():
 
     session_id = _get_or_create_session_id()  # reuse a valid cookie or mint a new UUID
     recorder = recording.current()
-    recorder.touch_session(session_id)
+    recorder.touch_session(session_id, data.get("entry_path"))
     recorder.identify_session(session_id, consent=bool(consent))
     if email:
         recorder.add_contact(email)
