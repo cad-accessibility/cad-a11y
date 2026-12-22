@@ -138,13 +138,15 @@ jobs:
             // so a fresh tab always opens on the task-set picker. Both of its
             // states are checked: the picker, and the running session reached
             // by choosing a set from it.
-            // The tutorial opens by itself on a first visit to /viewer, once the
-            // consent dialog is answered, so both of its views are checked here:
-            // a lesson, and the lesson list. The second load finds consent
-            // already decided and the tutorial already under way, so it resumes
-            // without a dialog to answer.
+            // On a first visit to /viewer, once the consent dialog is answered,
+            // a dialog asks whether to do the tutorial, and Yes starts it, so
+            // both of its views are checked here: a lesson, and the lesson list.
+            // The second load finds consent already decided and the tutorial
+            // already under way, so it resumes without a dialog to answer.
             const answerConsent = async () => {
               if (await page.isVisible('#consent-decline')) await page.click('#consent-decline');
+              await page.waitForSelector('#tutorial-offer-dialog[open], #tutorial-region:not([hidden])');
+              if (await page.isVisible('#tutorial-offer-yes-btn')) await page.click('#tutorial-offer-yes-btn');
               await page.waitForSelector('#tutorial-region:not([hidden])');
             };
             let started = null;
