@@ -2603,8 +2603,8 @@ const CHECKS = {
             writeRecord();
             releaseFirstRender();
             if (typeof window.focusTopOfPage === 'function') window.focusTopOfPage();
-            // Said once the dialog has closed: flushSpeech() holds speech while one is open.
-            say('Tutorial skipped. You can open it any time from the Tutorial button.');
+            // In the frame after focusTopOfPage's, so focus is at the top before this is said.
+            requestAnimationFrame(() => say('Tutorial skipped. You can open it any time from the Tutorial button.'));
         });
         if (!asked) startAtLoad('fresh');
     }

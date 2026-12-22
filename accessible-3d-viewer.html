@@ -1156,7 +1156,9 @@
             // Hide the background from screen readers while the dialog is open. This backs up
             // the native modal inertness showModal() already provides for older assistive tech.
             function restoreBackground() {
-                if (main) main.removeAttribute('aria-hidden');
+                // Its close event comes after settleConsent may have opened the next
+                // dialog (the browser note or the tutorial question), which hid main too.
+                if (main && !document.querySelector('dialog[open]')) main.removeAttribute('aria-hidden');
             }
             if (main) main.setAttribute('aria-hidden', 'true');
             dialog.showModal();

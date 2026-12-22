@@ -985,9 +985,22 @@ class TestFirstVisitOffer:
         ask = _function(_js(), "function askFirst(")
         no = ask[ask.index("record.status = 'offered';"):]
         steps = ["record.status = 'offered';", "writeRecord();", "releaseFirstRender();",
-                 "window.focusTopOfPage", "say('Tutorial skipped. You can open it any time from the Tutorial button.');"]
+                 "window.focusTopOfPage", "say('Tutorial skipped. You can open it any time from the Tutorial button.')"]
         positions = [no.index(step) for step in steps]
         assert positions == sorted(positions)
+
+    def test_the_skipped_line_is_said_after_focus_moves(self):
+        # focusTopOfPage moves focus in a requestAnimationFrame; speaking in a
+        # microtask would beat it (#312 review).
+        ask = _function(_js(), "function askFirst(")
+        assert "requestAnimationFrame(() => say('Tutorial skipped." in ask
+        assert "requestAnimationFrame(" in _function(_js(VIEWER_JS), "function focusTopOfPage(")
+
+    def test_the_consent_dialogs_late_close_leaves_the_next_dialogs_aria_hidden(self):
+        # The consent dialog's close event fires after settleConsent has opened
+        # the question, so it must not unhide main under it (#312 review).
+        restore = _function(_html(), "function restoreBackground() {")
+        assert "!document.querySelector('dialog[open]')" in restore
 
     def test_offered_never_starts_by_itself_so_it_does_not_come_back(self):
         js = _js()
