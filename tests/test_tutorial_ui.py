@@ -175,7 +175,7 @@ class TestRegion:
         order = [
             "tutorial-continue-btn", "tutorial-back-btn", "tutorial-repeat-btn", "tutorial-hint-btn",
             "tutorial-show-me-btn", "tutorial-restart-lesson-btn", "tutorial-keyhelp-btn",
-            "tutorial-lessons-btn", "tutorial-exit-btn",
+            "tutorial-lessons-btn",
         ]
         positions = [region.index(f'id="{element_id}"') for element_id in order]
         assert positions == sorted(positions)
@@ -195,18 +195,33 @@ class TestRegion:
             assert _text(element_id, region) == label
 
     def test_exit_is_in_both_views_and_never_hidden(self):
-        """Named on the first screen and one press from every step: Escape
-        cannot be the only way out, since NVDA takes it."""
-        by_id = _by_id(_region_markup())
-        for element_id in ("tutorial-exit-btn", "tutorial-menu-exit-btn"):
-            assert "hidden" not in by_id[element_id]["attrs"]
-            assert _text(element_id) == "Exit tutorial"
+        """One Exit, right after the heading on every screen (Dec 14 CAD meeting):
+        the step is named, then leaving is one press, before the step is read."""
         region = _region_markup()
-        lesson_view = region[region.index('id="tutorial-lesson-view"'):region.index('id="tutorial-menu-view"')]
-        assert 'id="tutorial-exit-btn"' in lesson_view
-        assert 'id="tutorial-menu-exit-btn"' in region[region.index('id="tutorial-menu-view"'):]
+        assert region.count("Exit tutorial</button>") == 1
+        assert 'id="tutorial-menu-exit-btn"' not in region
+        exit_btn = _by_id(region)["tutorial-exit-btn"]
+        assert "hidden" not in exit_btn["attrs"]
+        assert _text("tutorial-exit-btn") == "Exit tutorial"
+        after_heading = region[region.index('<h3 id="tutorial-heading"'):]
+        after_heading = after_heading[after_heading.index("</h3>") + len("</h3>"):]
+        assert after_heading.lstrip().startswith('<button type="button" id="tutorial-exit-btn">')
+        # Outside both views, so the lesson view and the lesson list both show it.
+        exit_at = region.index('id="tutorial-exit-btn"')
+        assert exit_at < region.index('id="tutorial-lesson-view"') < region.index('id="tutorial-menu-view"')
+        assert exit_at < region.index('id="tutorial-progress"') < region.index('id="tutorial-step-text"')
         js = _js()
-        assert "exitBtn.hidden" not in js and "menuExitBtn.hidden" not in js
+        assert "exitBtn.hidden" not in js and "menuExitBtn" not in js
+        assert "el.exitBtn.addEventListener('click', exitTutorial);" in js
+
+    def test_the_tutorial_is_a_section_not_a_dialog(self):
+        """Its lessons refer to the page, so people must be able to move between
+        the two (Dec 14 CAD meeting)."""
+        html = _html()
+        assert '<section id="tutorial-region"' in html
+        assert '<dialog id="tutorial-region"' not in html and 'id="tutorial-region"' in html
+        js = _js()
+        assert "region.showModal" not in js and "placeRegion" not in js
 
     def test_key_help_is_a_toggle_and_keys_help_a_disclosure(self):
         by_id = _by_id(_region_markup())
@@ -860,3 +875,124 @@ def test_the_viewer_keeps_the_slice_position_hook_the_lessons_call():
     it as unused."""
     assert "window.setCutPosition(" in _js()
     assert re.search(r"^function setCutPosition\(", _js(VIEWER_JS), re.MULTILINE)
+
+
+# ---------------------------------------------------------------------------
+# The first-visit question (Dec 14 CAD meeting): a small modal dialog asks
+# before the tutorial starts by itself for the first time.
+# ---------------------------------------------------------------------------
+
+def _offer_dialog_markup() -> str:
+    html = _html()
+    start = html.index('id="tutorial-offer-dialog"')
+    start = html.rindex("<dialog", 0, start)
+    return html[start:html.index("</dialog>", start)]
+
+
+def _consent_settled_body() -> str:
+    return _function(_js(), "function onConsentSettled(detail) {")
+
+
+class TestFirstVisitOffer:
+    def test_it_is_a_native_info_dialog_beside_the_browser_note(self):
+        html = _html()
+        dialog = _by_id(html)["tutorial-offer-dialog"]
+        assert dialog["tag"] == "dialog"
+        assert dialog["attrs"].get("class") == "info-dialog"
+        assert dialog["attrs"].get("aria-labelledby") == "tutorial-offer-heading"
+        browser_end = html.index("</dialog>", html.index('id="browser-support-dialog"'))
+        between = html[browser_end + len("</dialog>"):html.index('id="tutorial-offer-dialog"')]
+        assert "<dialog" in between and between.count("<") == 1 + between.count("<!--"), \
+            "the next dialog after the browser note"
+
+    def test_its_heading_text_and_buttons(self):
+        markup = _offer_dialog_markup()
+        by_id = _by_id(markup)
+        heading = by_id["tutorial-offer-heading"]
+        assert heading["attrs"].get("tabindex") == "-1"
+        assert _text("tutorial-offer-heading", markup) == "Would you like to do the tutorial?"
+        assert _text("tutorial-offer-text", markup) == (
+            "It teaches the viewer step by step on a practice mug. It takes about an hour, "
+            "and you can do it in parts. You can open it at any time from the Tutorial button."
+        )
+        buttons = [el for el in _parse(markup).elements if el["tag"] == "button"]
+        assert [b["id"] for b in buttons] == ["tutorial-offer-yes-btn", "tutorial-offer-no-btn"]
+        assert all(b["attrs"].get("type") == "button" for b in buttons)
+        assert _text("tutorial-offer-yes-btn", markup) == "Yes, start the tutorial"
+        assert _text("tutorial-offer-no-btn", markup) == "No, go to the viewer"
+        assert "<form" not in markup
+
+    def test_viewer_opens_it_with_the_shared_controller_and_no_escape_handler(self):
+        js = _js(VIEWER_JS)
+        assert re.search(r"makeInfoDialogController\(\s*tutorialOfferDialog,\s*"
+                         r"document\.getElementById\('tutorial-offer-heading'\)\)", js)
+        offer = js[js.index("const tutorialOfferDialog"):js.index("window.offerTutorial = function")]
+        offer += _function(js, "window.offerTutorial = function")
+        assert "keydown" not in offer and "Escape" not in offer
+        # Without showModal it says so, and the tutorial starts as before.
+        assert "typeof tutorialOfferDialog.showModal !== 'function'" in offer
+        assert "return false;" in offer and "return true;" in offer
+        # Only Yes counts as yes: No, Escape and the backdrop all close it without.
+        assert "tutorialOfferAccepted = true;" in offer
+        assert offer.count("tutorialOfferAccepted = true;") == 1
+        assert "window.focusTopOfPage = focusTopOfPage;" in js
+
+    def test_asked_only_where_a_first_visit_starts_it_by_itself(self):
+        body = _consent_settled_body()
+        branch = body[body.index("if (mayAutostart) {"):]
+        branch = branch[:branch.index("return;")]
+        assert "record.status === 'pending'" in branch and "askFirst" in branch
+        # After the consent and browser-support dialogs: this runs on
+        # cad:consent-settled, which the page sends after both have closed.
+        page = _html()
+        assert page.index("window.showBrowserNoteOnce(settled)") > page.index("function settled()")
+        # The one place it is asked.
+        assert _js().count("window.offerTutorial(") == 1
+        assert _js().count("afterViewerReady(askFirst)") == 1
+
+    def test_not_asked_for_start_off_returning_visitors_or_a_resume(self):
+        body = _consent_settled_body()
+        asked = body.index("askFirst")
+        # ?tutorial=start, ?tutorial=off and someone from before the tutorial
+        # all return before the question.
+        for earlier in ("record.status = 'offered';", "if (!route.offered || suppressed) {", "if (forcedStart) {"):
+            assert body.index(earlier) < asked
+        # A run in progress resumes, unasked.
+        assert "startAtLoad(record.status === 'in-progress' ? 'resume' : 'fresh')" in body
+        # The Tutorial button opens the list, never the question.
+        js = _js()
+        nav = js[js.index("navButton.addEventListener('click'"):]
+        assert "askFirst" not in nav[:nav.index("});")]
+
+    def test_not_asked_on_demo_workshop_simple_or_study_pages(self):
+        # Those routes never start it by itself, so mayAutostart is false there
+        # (test_the_route_table pins the rows), and a study page returns first.
+        js = _js()
+        assert js.index("study.isStudyMode()) return;") < js.index("function askFirst(")
+        assert "|| (route.autostart && (record.status === 'pending'" in js
+
+    def test_yes_starts_the_tutorial_as_before(self):
+        ask = _function(_js(), "function askFirst(")
+        yes = ask[ask.index("if (yes) {"):]
+        yes = yes[:yes.index("}")]
+        assert "startAtLoad('fresh');" in yes
+        # startAtLoad ends on heading.focus(), after the controller's own restore.
+        assert "heading.focus();" in _function(_js(), "async function startAtLoad(")
+        # No dialog: start as today.
+        assert "if (!asked) startAtLoad('fresh');" in ask
+
+    def test_any_other_answer_turns_it_off_and_says_so_once(self):
+        ask = _function(_js(), "function askFirst(")
+        no = ask[ask.index("record.status = 'offered';"):]
+        steps = ["record.status = 'offered';", "writeRecord();", "releaseFirstRender();",
+                 "window.focusTopOfPage", "say('Tutorial skipped. You can open it any time from the Tutorial button.');"]
+        positions = [no.index(step) for step in steps]
+        assert positions == sorted(positions)
+
+    def test_offered_never_starts_by_itself_so_it_does_not_come_back(self):
+        js = _js()
+        start = js.index("const mayAutostart =")
+        condition = js[start:js.index(";", start)]
+        assert "'offered'" not in condition
+        # The answer is written only on an answer: a closed tab leaves "pending".
+        assert "record.status = 'offered';" in _function(js, "function askFirst(")

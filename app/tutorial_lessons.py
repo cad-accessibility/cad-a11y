@@ -454,13 +454,14 @@ LESSONS: list[dict[str, Any]] = [
             _step(
                 "welcome",
                 "The tutorial takes about an hour, and you can do it in parts. "
-                "Choose Exit tutorial at any time to leave. "
+                "Exit tutorial is right after the heading on every step, so you can leave at any time. "
                 "If you return, the tutorial will start where you left off. "
                 "Below the tutorial is an accessible webpage made up of sections "
                 "corresponding to each of the capabilities introduced here. "
                 "To start, which display are you using today?",
-                sr="Exit tutorial pauses the tutorial. If you return, the tutorial will start where you "
-                   "left off. To start, which display are you using today?",
+                sr="Exit tutorial is right after the heading on every step. It pauses the tutorial. "
+                   "If you return, the tutorial will start where you left off. "
+                   "To start, which display are you using today?",
                 braille="Which display?",
                 check=_answer(None),
                 answers=_answers(("Monarch", "monarch"), ("DotPad", "dotpad"), ("No display", "none")),

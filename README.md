@@ -116,28 +116,37 @@ drawn everywhere else.
 
 ## The tutorial
 
-The first time someone opens `/viewer` in a browser, a tutorial starts in a region at the top of
-the page, after the consent dialog, and in a browser that can't connect a display, after a dialog
-saying so. It teaches every feature on a practice mug in 15 lessons
-(setup, core, optional and wrap-up), using the real viewer controls. Exit tutorial is on every
-step and pauses it: the viewer is then yours, and the Tutorial button in the main menu (or the
-top of the keyboard shortcuts list) resumes at the same lesson and step, starts over, or opens
-any lesson from a list. Someone who used the viewer before the tutorial existed hears one line
-saying it is there, and it does not start by itself for them.
+The first time someone opens `/` or `/viewer` in a browser, a small dialog asks "Would you like
+to do the tutorial?", after the consent dialog, and in a browser that can't connect a display,
+after a dialog saying so. "Yes, start the tutorial" starts it in a region at the top of the page.
+"No, go to the viewer", Escape, or any other way of closing the dialog turns it off: focus goes
+to the top of the page, the viewer says once that it was skipped, and it is not asked again.
+Closing the tab without answering asks again next visit. The practice mug is the first model
+shown either way.
 
-Where it starts by itself is one table, `TUTORIAL_ROUTES` in `static/js/tutorial.js`:
+The tutorial teaches every feature on a practice mug in 15 lessons (setup, core, optional and
+wrap-up), using the real viewer controls. It is not modal: its lessons refer to the page, and
+people move between the two. Exit tutorial is right after the lesson heading on every step and
+on the lesson list, and pauses it: the viewer is then yours, and the Tutorial button in the main
+menu (or the top of the keyboard shortcuts list) resumes at the same lesson and step, starts
+over, or opens any lesson from a list. Someone who used the viewer before the tutorial existed
+hears one line saying it is there, and is not asked.
 
-| Path | Starts by itself | Offered from the menu | Can resume |
+Where it asks on a first visit is one table, `TUTORIAL_ROUTES` in `static/js/tutorial.js`:
+
+| Path | Asks on a first visit | Offered from the menu | Can resume |
 |---|---|---|---|
-| `/viewer` | yes | yes | yes |
+| `/`, `/viewer` | yes | yes | yes |
 | `/demo` | no | yes | no (demo storage resets on every load) |
 | `/workshop?model=`, `?ui=simple` | no | no | no |
 | `/study` | no | no | no (it has its own onboarding) |
 
-`?tutorial=start` starts it on any path that offers it (a facilitator at a demo station, for
-one), and `?tutorial=off` keeps it closed for one load. Progress is kept in this browser's
+`?tutorial=start` starts it without asking on any path that offers it (a facilitator at a demo
+station, for one), and `?tutorial=off` keeps it closed, and the question unasked, for one load.
+A run in progress resumes without asking. Progress is kept in this browser's
 `localStorage` (`cadA11yTutorial`), never on the server. With analytics allowed, only coarse
 progress is recorded (loaded, lesson finished or skipped, exited, completed); never keys.
+"Loaded" counts only people who chose Yes, or who started it with `?tutorial=start`.
 
 The pieces:
 

@@ -2264,6 +2264,31 @@ window.showBrowserNoteOnce = function (then) {
     openBrowserNote(then);
 };
 
+// The first-visit question (Dec 14 CAD meeting). tutorial.js decides when to
+// ask; answer(true) only for Yes, answer(false) for No, Escape or the backdrop.
+// False when the dialog cannot be shown, so the tutorial starts as before.
+const tutorialOfferDialog = document.getElementById('tutorial-offer-dialog');
+const tutorialOfferDialogController = makeInfoDialogController(
+    tutorialOfferDialog, document.getElementById('tutorial-offer-heading'));
+let tutorialOfferAccepted = false;
+document.getElementById('tutorial-offer-yes-btn')?.addEventListener('click', () => {
+    tutorialOfferAccepted = true;
+    tutorialOfferDialogController.close();
+});
+document.getElementById('tutorial-offer-no-btn')?.addEventListener('click', () => {
+    tutorialOfferDialogController.close();
+});
+
+window.offerTutorial = function (answer) {
+    if (!tutorialOfferDialog || typeof tutorialOfferDialog.showModal !== 'function') return false;
+    tutorialOfferAccepted = false;
+    // After the controller's own close listener, so what the answer does has
+    // the last word on focus.
+    tutorialOfferDialog.addEventListener('close', () => answer(tutorialOfferAccepted), { once: true });
+    tutorialOfferDialogController.open();
+    return true;
+};
+
 if (deviceConnectBtn) {
     deviceConnectBtn.addEventListener('click', () => {
         // Nothing to try in a browser that can't connect: say why instead.
@@ -4791,6 +4816,7 @@ async function refreshDemoIndicator({ spoken }) {
     return status;
 }
 
+window.focusTopOfPage = focusTopOfPage;
 function focusTopOfPage() {
     // Delay one frame so layout is ready before moving focus.
     requestAnimationFrame(() => {
