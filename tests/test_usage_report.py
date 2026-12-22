@@ -895,9 +895,19 @@ def test_the_shortcut_keys_are_the_ones_the_viewer_tracks():
     ).read_text()
     listener = re.search(r"const shortcuts = new Set\(\[(.*?)\]\)", page, re.DOTALL)
     assert listener, "the viewer's keydown listener moved"
-    assert set(re.findall(r"'([^']*)'", listener.group(1))) == set(
-        usage_report.SHORTCUT_KEYS
-    )
+    listened = set(re.findall(r"'([^']*)'", listener.group(1)))
+    # The turn keys are logged by viewer.js when it makes a turn, not by this
+    # listener, which would also count held keys, Ctrl shortcuts and letters
+    # switched off.
+    viewer = (
+        Path(__file__).resolve().parents[1] / "static" / "js" / "viewer.js"
+    ).read_text()
+    turn = re.search(r"turn:\s*\[(.*?)\]", viewer, re.DOTALL)
+    assert turn, "the viewer's turn keys moved"
+    turn_keys = set(re.findall(r"'([^']*)'", turn.group(1)))
+    assert turn_keys == {"i", "k", "j", "l", "u", "o"}
+    assert not listened & turn_keys
+    assert listened | turn_keys == set(usage_report.SHORTCUT_KEYS)
 
 
 def test_the_event_types_are_the_ones_the_server_accepts():
@@ -1167,7 +1177,9 @@ def test_the_reader_chooses_the_abandoned_threshold(client, usage_db, enabled):
     threshold, section = weekly("?abandoned=10")
     assert _tile(section, "Abandoned sessions") == 2
     # Anything that is not a whole number from 1 to the cap is the default.
-    for odd in ("0", "-3", "2.5", "x", "1001", ""):
+    # "²" passes str.isdigit but not int(), and a very long number must not be
+    # parsed at all: both used to be a 500.
+    for odd in ("0", "-3", "2.5", "x", "1001", "", "²", "٣x", "9" * 5000):
         assert weekly(f"?abandoned={odd}")[0] == usage_report.ABANDONED_BELOW_RENDERS, odd
 
 
@@ -1817,6 +1829,20 @@ def test_only_the_contact_list_is_served_from_export(client, usage_db, enabled):
         assert client.get(f"/usage/export/{name}.csv", headers=AUTH).status_code == 404
 
 
+def test_sessions_csv_says_which_sessions_are_the_teams(client, usage_db, enabled):
+    _sessions(usage_db, S1, S2)
+    _renders(usage_db, [{"session_id": S1}, {"session_id": S2}])
+    client.set_cookie(usage_routes.SESSION_COOKIE, S2)
+    client.post("/usage/team", data={"team": "1"}, headers=AUTH)
+
+    default = _unzip(client.get("/usage.zip", headers=AUTH).data)
+    included = _unzip(client.get("/usage.zip?team=include", headers=AUTH).data)
+
+    assert "is_team" in included["sessions.csv"][0]
+    assert [row["is_team"] for row in default["sessions.csv"]] == ["0"]
+    assert sorted(row["is_team"] for row in included["sessions.csv"]) == ["0", "1"]
+
+
 def test_the_zip_follows_the_team_filter(client, usage_db, enabled):
     _sessions(usage_db, S1, S2)
     _renders(usage_db, [{"session_id": S1}, {"session_id": S2}])
@@ -1951,13 +1977,13 @@ def _explorer(path):
     rows = []
     # First half: four faces, a minute each, depth untouched.
     for index, view in enumerate(("x-", "y+", "z+", "x-")):
-        rows.append({"session_id": S1, "view": view, "depth": 0.5, "render_mode": "slice", "created_at": _at(60 * index)})
+        rows.append({"session_id": S1, "view": view, "depth": 50.0, "render_mode": "slice", "created_at": _at(60 * index)})
     # Second half: on x-, six depth moves of 20 seconds each, then outline.
     for step in range(1, 7):
-        rows.append({"session_id": S1, "view": "x-", "depth": 0.5 + step * 0.05, "render_mode": "slice", "created_at": _at(240 + 20 * step)})
-    rows.append({"session_id": S1, "view": "x-", "depth": 0.8, "render_mode": "outline", "created_at": _at(360)})
+        rows.append({"session_id": S1, "view": "x-", "depth": 50.0 + step * 5, "render_mode": "slice", "created_at": _at(240 + 20 * step)})
+    rows.append({"session_id": S1, "view": "x-", "depth": 80.0, "render_mode": "outline", "created_at": _at(360)})
     # A two-hour gap counts as IDLE_CAP_S, not two hours.
-    rows.append({"session_id": S1, "view": "x-", "depth": 0.8, "render_mode": "outline", "created_at": _at(360 + 7200)})
+    rows.append({"session_id": S1, "view": "x-", "depth": 80.0, "render_mode": "outline", "created_at": _at(360 + 7200)})
     rows.append({"session_id": S2, "created_at": _at(0)})
     _renders(path, rows)
     _events(path, [(S1, "keyboard_shortcut", {"key": key}, _at(seconds))
@@ -1982,6 +2008,27 @@ def test_exploration_reckons_active_time_and_depth_moves(usage_db):
     assert not any(chart["title"].startswith("Session 2") for chart in section["charts"])
 
 
+def test_depths_of_0_50_and_100_land_on_the_depth_lanes_gridlines(usage_db):
+    _sessions(usage_db, S1)
+    _renders(
+        usage_db,
+        [
+            {"session_id": S1, "view": "x-", "depth": depth, "render_mode": "slice", "created_at": _at(60 * index)}
+            for index, depth in enumerate((0.0, 50.0, 100.0, 100.0))
+        ],
+    )
+
+    page = usage_report.render_html(usage_report.build_report(usage_db))
+
+    path = re.search(r'<path class="depth" d="([^"]*)"', page).group(1)
+    drawn = [float(a or b) for a, b in re.findall(r"M[\d.]+,([\d.]+)|V([\d.]+)", path)]
+    gridlines = [float(y) for y in re.findall(r'<line class="grid" x1="80" y1="([\d.]+)"', page)]
+    # 0, 50 and 100 are the bottom, middle and top gridlines, in that order.
+    assert len(gridlines) == 3
+    assert drawn == [gridlines[0], gridlines[1], gridlines[2]]
+    assert gridlines == sorted(gridlines, reverse=True)
+
+
 def test_the_strategy_chart_splits_each_session_in_half(usage_db):
     _sessions(usage_db, S1)
     _explorer(usage_db)
@@ -1996,7 +2043,7 @@ def test_the_strategy_chart_splits_each_session_in_half(usage_db):
 
 def test_without_rotation_keys_the_strategy_chart_says_why(usage_db):
     _sessions(usage_db, S1)
-    _renders(usage_db, [{"created_at": _at(s), "depth": 0.1 * (s // 60)} for s in range(0, 600, 60)])
+    _renders(usage_db, [{"created_at": _at(s), "depth": 10.0 * (s // 60)} for s in range(0, 600, 60)])
 
     strategy = _chart(_section(_build(usage_db), "Exploration"), "Strategy: depth moves against turns, per minute")
 

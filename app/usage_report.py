@@ -1289,7 +1289,7 @@ MODE_ORDER = ("Cut", "Outline", "X-ray", "Filled")
 class _ExploredSession:
     label: str = ""
     active_s: float = 0.0
-    # (active seconds, face or None, depth 0..1 or None, mode label or None)
+    # (active seconds, face or None, depth 0..100 or None, mode label or None)
     renders: list = field(default_factory=list)
     rotations: list = field(default_factory=list)  # active seconds of each press
 
@@ -1401,7 +1401,7 @@ def _timeline_chart(session: _ExploredSession) -> Chart:
                 [
                     at / 60,
                     FACES.index(face) if face else None,
-                    None if depth is None else round(depth * 100, 1),
+                    None if depth is None else round(depth, 1),
                     mode,
                 ]
                 for at, face, depth, mode in renders
@@ -1742,9 +1742,9 @@ _UPLOAD_MEASURES = (
 # session holds: "time", "number" or the name of its _Field)
 _EXPORTS = {
     "sessions.csv": (
-        "SELECT id, created_at, entry_path, consent_given, is_workshop FROM s ORDER BY created_at, id",
-        ("session", "created_at", "entry_path", "consent_given", "is_workshop"),
-        ("time", "entry_path", "number", "number"),
+        "SELECT id, created_at, entry_path, consent_given, is_workshop, is_team FROM s ORDER BY created_at, id",
+        ("session", "created_at", "entry_path", "consent_given", "is_workshop", "is_team"),
+        ("time", "entry_path", "number", "number", "number"),
     ),
     "renders.csv": (
         "SELECT session_id, created_at, render_mode, layout_mode, depth, zoom FROM r ORDER BY created_at",

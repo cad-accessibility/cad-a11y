@@ -174,7 +174,13 @@ def _filters() -> dict[str, bool]:
 def _abandoned_below() -> int:
     """?abandoned=N: below how many renders a session counts as abandoned."""
     value = request.args.get("abandoned", "")
-    if value.isdigit() and 1 <= int(value) <= usage_report.ABANDONED_MAX:
+    # isdecimal, not isdigit: "²" is a digit that int() rejects. The length
+    # check keeps int() from parsing a huge number.
+    if (
+        value.isdecimal()
+        and len(value) <= len(str(usage_report.ABANDONED_MAX))
+        and 1 <= int(value) <= usage_report.ABANDONED_MAX
+    ):
         return int(value)
     return usage_report.ABANDONED_BELOW_RENDERS
 
