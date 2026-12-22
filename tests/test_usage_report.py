@@ -2025,7 +2025,8 @@ def test_depths_of_0_50_and_100_land_on_the_depth_lanes_gridlines(usage_db):
     gridlines = [float(y) for y in re.findall(r'<line class="grid" x1="80" y1="([\d.]+)"', page)]
     # 0, 50 and 100 are the bottom, middle and top gridlines, in that order.
     assert len(gridlines) == 3
-    assert drawn == [gridlines[0], gridlines[1], gridlines[2]]
+    # The last depth is drawn once more where the final step runs to the end.
+    assert drawn == [gridlines[0], gridlines[1], gridlines[2], gridlines[2]]
     assert gridlines == sorted(gridlines, reverse=True)
 
 
