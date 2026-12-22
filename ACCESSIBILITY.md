@@ -35,8 +35,11 @@ The first-run tutorial is a labelled region on the same page as the viewer, not 
 dialog, so every viewer key keeps working while it teaches them. Each step keeps its text on
 the page, speaks one polite announcement, waits for the reader (nothing is timed), and has
 real buttons for Continue, Back, Repeat, Hint and Exit tutorial, because single-letter keys
-do not reach the page in a screen reader's browse mode. Exit pauses it, and the Tutorial
-button in the main menu resumes it where it stopped.
+do not reach the page in a screen reader's browse mode. Exit tutorial comes right after the
+step's heading, on every step and on the lesson list, so leaving is one press before the step
+is read. Exit pauses it, and the Tutorial button in the main menu resumes it where it stopped.
+On a first visit a small modal dialog asks before the tutorial starts; No or Escape turns it
+off, and it can be opened later from the Tutorial button.
 
 Known limitations as of this writing:
 

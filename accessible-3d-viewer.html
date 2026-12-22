@@ -221,8 +221,9 @@
 
             <!--
                 TUTORIAL REGION -- the first-run tutorial, driven by
-                static/js/tutorial.js. It opens by itself on a first visit to
-                /viewer and from the Tutorial button in the main menu; it never
+                static/js/tutorial.js. On a first visit to / or /viewer, a small
+                dialog (#tutorial-offer-dialog) asks first, and Yes opens it; it
+                also opens from the Tutorial button in the main menu. It never
                 appears on a study's pages or in the simplified workshop viewer (see
                 TUTORIAL_ROUTES in tutorial.js, and viewer.css).
 
@@ -245,7 +246,15 @@
                  the lesson and the step, or the lesson list. -->
             <section id="tutorial-region" class="study-region tutorial-region" aria-labelledby="tutorial-title" hidden>
                 <h2 id="tutorial-title">Tutorial</h2>
+                <!--
+                    Exit, the one way out, right after the heading on every step
+                    and on the lesson list (Dec 14 CAD meeting): the step is
+                    named, then leaving is one press, before it is read. It
+                    pauses and loses nothing. Escape cannot be the only way out,
+                    since NVDA takes it.
+                -->
                 <h3 id="tutorial-heading" tabindex="-1">Lessons</h3>
+                <button type="button" id="tutorial-exit-btn">Exit tutorial</button>
 
                 <div id="tutorial-lesson-view">
                     <p id="tutorial-progress" class="tutorial-progress">Step 1 of 1</p>
@@ -259,11 +268,6 @@
                         <div id="tutorial-answer-buttons" class="button-group"></div>
                     </div>
                     <ol id="tutorial-hints" class="tutorial-hints" aria-label="Hints so far" hidden></ol>
-                    <!--
-                        Exit is always here, on every lesson and every step: named
-                        on the first screen, one press, nothing lost (it pauses).
-                        Escape cannot be the only way out, since NVDA takes it.
-                    -->
                     <div class="button-group tutorial-controls">
                         <button type="button" id="tutorial-continue-btn">Next (N)</button>
                         <button type="button" id="tutorial-back-btn">Back (B)</button>
@@ -278,7 +282,6 @@
                         <button type="button" id="tutorial-keys-btn" aria-expanded="false" aria-controls="tutorial-keys-help" hidden>Keys aren't working</button>
                         <button type="button" id="tutorial-connect-monarch-btn" hidden>Connect Monarch</button>
                         <button type="button" id="tutorial-connect-dotpad-btn" hidden>Connect DotPad</button>
-                        <button type="button" id="tutorial-exit-btn">Exit tutorial</button>
                     </div>
                     <div id="tutorial-keys-help" class="tutorial-keys-help" hidden>
                         <h3 id="tutorial-keys-help-heading">When keys do nothing</h3>
@@ -296,7 +299,6 @@
                     <div id="tutorial-menu-groups"></div>
                     <div class="button-group">
                         <button type="button" id="tutorial-start-over-btn">Start over</button>
-                        <button type="button" id="tutorial-menu-exit-btn">Exit tutorial</button>
                     </div>
                     <p>
                         <a href="/tutorial/prints.zip" download>Printable tutorial mug and slice plaques (zip file)</a>
@@ -820,7 +822,7 @@
 
     <!-- The browser note as a dialog (Josh's alpha review): in a browser that
          can't connect a display, the note by Connect was easy to miss. It opens
-         once per browser, after the welcome dialog and before the tutorial, and
+         once per browser, after the welcome dialog and before the tutorial question, and
          again whenever Connect is pressed in that browser. viewer.js writes the
          reason into it, the same one the note gives. -->
     <dialog
@@ -836,6 +838,29 @@
         </p>
         <div class="consent-actions">
             <button type="button" id="browser-support-ok-btn">OK</button>
+        </div>
+    </dialog>
+
+    <!-- The first-visit question (Dec 14 CAD meeting): asked once, where the
+         tutorial would otherwise start by itself, after the welcome dialog and
+         the browser note. Yes starts the tutorial; No, Escape or a click
+         outside leave it in the Tutorial button and do not ask again. Not
+         asked for ?tutorial=start or off, a run in progress, someone who used
+         the viewer before the tutorial, /demo, /workshop, ?ui=simple or a
+         study. tutorial.js decides; viewer.js opens it. -->
+    <dialog
+        id="tutorial-offer-dialog"
+        class="info-dialog"
+        aria-labelledby="tutorial-offer-heading"
+    >
+        <h2 id="tutorial-offer-heading" tabindex="-1">Would you like to do the tutorial?</h2>
+        <p id="tutorial-offer-text">
+            It teaches the viewer step by step on a practice mug. It takes about an hour,
+            and you can do it in parts. You can open it at any time from the Tutorial button.
+        </p>
+        <div class="consent-actions">
+            <button type="button" id="tutorial-offer-yes-btn">Yes, start the tutorial</button>
+            <button type="button" id="tutorial-offer-no-btn">No, go to the viewer</button>
         </div>
     </dialog>
 
@@ -1048,7 +1073,7 @@
                 }));
             }
             // In a browser that can't connect a display, its dialog comes first,
-            // once per browser, so the tutorial starts after it rather than under
+            // once per browser, so the tutorial and its first-visit question come after it rather than under
             // it (viewer.js, showBrowserNoteOnce).
             if (typeof window.showBrowserNoteOnce === 'function') window.showBrowserNoteOnce(settled);
             else settled();
@@ -1131,7 +1156,9 @@
             // Hide the background from screen readers while the dialog is open. This backs up
             // the native modal inertness showModal() already provides for older assistive tech.
             function restoreBackground() {
-                if (main) main.removeAttribute('aria-hidden');
+                // Its close event comes after settleConsent may have opened the next
+                // dialog (the browser note or the tutorial question), which hid main too.
+                if (main && !document.querySelector('dialog[open]')) main.removeAttribute('aria-hidden');
             }
             if (main) main.setAttribute('aria-hidden', 'true');
             dialog.showModal();

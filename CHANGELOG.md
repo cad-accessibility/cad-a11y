@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 *   The braille log no longer records the caller's address or browser.
 
 #### Changed
+*   On a first visit to `/` or `/viewer`, a small dialog asks whether to do the tutorial before it starts. Yes starts it as before. No, Escape or closing the dialog turns it off, says so once, and leaves it in the Tutorial button; it is not asked again. It is not asked for `?tutorial=start` or `?tutorial=off`, a run in progress, someone who used the viewer before the tutorial, or on `/demo`, `/workshop`, `?ui=simple` or a study. The usage report's tutorial "loaded" count now includes only people who chose Yes, so it cannot be compared with earlier numbers.
+*   Exit tutorial is right after the lesson heading on every step and on the lesson list, instead of last in the row of buttons. The lesson list's second Exit button is gone.
 *   A study's CSV export calls the slice columns `slice_axis`, `slice_side` and `slice_percent`, which were `cut_axis`, `cut_side` and `cut_percent`. An analysis script that reads them by name needs the new names; a CSV already exported keeps the old ones. A study database with the old names is renamed on start-up, and a closed study's, which opens read-only, still exports its values under the new names.
 
 ## [v1.0.0-alpha.2] - 2026-10-15
