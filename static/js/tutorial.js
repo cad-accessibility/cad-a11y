@@ -7,9 +7,6 @@
  * Shortcuts dialog. Exit is on every step and loses nothing: it pauses, and
  * Resume comes back to the same lesson and step.
  *
- * It is a native dialog, modal like Settings, so Escape closes it the browser's
- * way. On a step that uses the page it is not modal and sits in the page.
- *
  * The lessons themselves are data, served by GET /tutorial/lessons (see
  * app/tutorial_lessons.py). This file is the runner: it shows a step, applies a
  * lesson's starting view, watches what the viewer does, and moves on when a
@@ -314,7 +311,6 @@ const CHECKS = {
         connectMonarchBtn: $('tutorial-connect-monarch-btn'),
         connectDotpadBtn: $('tutorial-connect-dotpad-btn'),
         exitBtn: $('tutorial-exit-btn'),
-        pageExitBtn: $('tutorial-page-exit-btn'),
         links: $('tutorial-step-links'),
         menuResume: $('tutorial-menu-resume'),
         resumeBtn: $('tutorial-resume-btn'),
@@ -469,9 +465,7 @@ const CHECKS = {
     // everything said in one tick goes out as one utterance, and a viewer
     // answer written in the same tick is kept at its front rather than
     // overwritten. A modal dialog makes the field inert, so anything said while
-    // one is open waits for its close. The tutorial's own is the exception: it
-    // has a field of its own (viewer.js), which takes one frame to be heard
-    // after the dialog turns modal. The same words twice in a row are varied
+    // one is open waits for its close. The same words twice in a row are varied
     // slightly, or a screen reader may not read them again.
     // -----------------------------------------------------------------------
     const speech = { parts: [], braille: null, scheduled: false, last: '', again: false };
@@ -479,7 +473,6 @@ const CHECKS = {
     let eventBatch = [];
     let speakingNow = false;
     let viewerAlertThisTick = null;
-    let speechHeld = false;
 
     function say(text, braille) {
         const line = sentence(text);
@@ -502,14 +495,7 @@ const CHECKS = {
         }
         speech.scheduled = false;
         if (!speech.parts.length) return;
-        if (speechHeld) {
-            // The viewer's answer is forgotten before the frame, so it is kept
-            // with the words that wait for it.
-            if (viewerAlertThisTick) speech.parts.unshift(sentence(viewerAlertThisTick));
-            viewerAlertThisTick = null;
-            return;
-        }
-        if (document.querySelector('dialog[open]:not(#tutorial-region)')) return;
+        if (document.querySelector('dialog[open]')) return;
         let message = speech.parts.join(' ');
         if (viewerAlertThisTick) message = `${sentence(viewerAlertThisTick)} ${message}`;
         if (message === speech.last) {
@@ -1211,66 +1197,15 @@ const CHECKS = {
     // Rendering the region
     // -----------------------------------------------------------------------
     function showRegion() {
+        region.hidden = false;
         cadTutorial.running = true;
         syncDialogSection();
     }
 
-    // Our own close() calls, so the close listener below can tell them from
-    // the browser's (Escape), whose event may arrive after a lesson render has
-    // already reopened the dialog.
-    let ownCloses = 0;
-
     function hideRegion() {
-        if (region.open) {
-            ownCloses += 1;
-            region.close();
-        }
-        clearRegionMessages();
+        region.hidden = true;
         cadTutorial.running = false;
         syncDialogSection();
-    }
-
-    /** So an old alert is not read again when the dialog comes back. */
-    function clearRegionMessages() {
-        for (const id of ['tutorial-announcement-window', 'tutorial-announcement-window-polite']) {
-            const field = $(id);
-            if (field) field.textContent = '';
-        }
-    }
-
-    /** Open the dialog the way the current view needs: modal, except on a step
-     * that uses the page behind it. Called once the view's words are current,
-     * since opening it moves focus to the heading. */
-    function placeRegion() {
-        // Under Shortcuts, Settings or the consent dialog it waits for that
-        // dialog's close, or the modal tutorial would open on top of it.
-        const other = document.querySelector('dialog[open]:not(#tutorial-region)');
-        if (other) {
-            other.addEventListener('close', () => {
-                if (cadTutorial.running) placeRegion();
-            }, { once: true });
-            return;
-        }
-        const wantsPage = runner.view === 'lesson' && runner.phase === 'step' && Boolean(currentStep()?.page);
-        // Escape does not close a dialog that is not modal.
-        el.pageExitBtn.hidden = !wantsPage;
-        if (region.open && region.matches(':modal') !== wantsPage) return;
-        if (region.open) {
-            ownCloses += 1;
-            region.close();
-        }
-        if (wantsPage) {
-            clearRegionMessages();
-            region.show();
-        } else {
-            region.showModal();
-            speechHeld = true;
-            requestAnimationFrame(() => {
-                speechHeld = false;
-                flushSpeech();
-            });
-        }
-        heading.focus();
     }
 
     function syncDialogSection() {
@@ -1348,7 +1283,6 @@ const CHECKS = {
             renderLinks(runner.phase === 'step' ? step : null);
             updateHintButton(step);
         });
-        placeRegion();
     }
 
     function stepNote(step) {
@@ -2465,7 +2399,6 @@ const CHECKS = {
             }
             el.menuGroups.replaceChildren(...groups);
         });
-        placeRegion();
     }
 
     function startOver() {
@@ -2720,20 +2653,7 @@ const CHECKS = {
     el.skipLessonBtn.addEventListener('click', () => skipLesson({ focus: true }));
     el.lessonsBtn.addEventListener('click', () => openMenu({ focus: true }));
     el.exitBtn.addEventListener('click', exitTutorial);
-    el.pageExitBtn.addEventListener('click', exitTutorial);
     el.menuExitBtn.addEventListener('click', exitTutorial);
-    // Escape closes the modal dialog the browser's way, and that leaves the
-    // tutorial as Exit does. The close event, since Chromium can skip the one
-    // before it without a user activation. Our own closes are counted and
-    // skipped (ownCloses), whatever has reopened the dialog since.
-    region.addEventListener('close', () => {
-        if (ownCloses > 0) {
-            ownCloses -= 1;
-            return;
-        }
-        if (runner.view === 'idle') return;
-        exitTutorial();
-    });
     el.keyHelpBtn.addEventListener('click', () => setKeyHelp(!cadTutorial.keyHelpActive));
     el.keysBtn.addEventListener('click', () => {
         const open = el.keysHelp.hidden;
@@ -2813,10 +2733,10 @@ const CHECKS = {
     // N, B, C and M while a lesson is showing. Not in any form control but a
     // button: a focused list takes letters to jump to an option, and the last lesson
     // asks for the model list, where N, B and C used to go to the tutorial
-    // instead (#245 review). Not under another dialog, not with Ctrl, Alt or Cmd,
-    // and not when single-key shortcuts are off, as for the viewer's own keys
+    // instead (#245 review). Not under a dialog, not with Ctrl, Alt or Cmd, and
+    // not when single-key shortcuts are off, as for the viewer's own keys
     // (viewer.js). The buttons always work, and there is no Escape binding:
-    // screen readers take Escape, and the browser closes the dialog with it.
+    // screen readers take Escape.
     document.addEventListener('keydown', function (e) {
         if (runner.view !== 'lesson') return;
         const target = e.target;
@@ -2827,7 +2747,7 @@ const CHECKS = {
             || (tagName === 'input' && !['button', 'submit', 'reset'].includes(inputType))
             || (typeof target.closest === 'function' && target.closest('[role="listbox"], [role="combobox"]'))));
         if (formControl) return;
-        if (document.querySelector('dialog[open]:not(#tutorial-region)')) return;
+        if (document.querySelector('dialog[open]')) return;
         if (e.metaKey || e.ctrlKey || e.altKey) return;
         const key = String(e.key || '').toLowerCase();
         if (key !== 'n' && key !== 'b' && key !== 'c' && key !== 'p') return;
