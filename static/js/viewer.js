@@ -4436,6 +4436,20 @@ document.addEventListener('keydown', function(e) {
         return;
     }
 
+    // A turn is logged here, where it is made, so held-key repeats, Ctrl
+    // shortcuts, switched-off letters and XYZ mode never reach the log and a
+    // turn made with Caps Lock on still counts. The usage report's strategy
+    // chart counts these.
+    if (AXIS_MODE_KEYS.turn.includes(normalizedKey) && typeof window.cadTrackEvent === 'function') {
+        window.cadTrackEvent('keyboard_shortcut', {
+            key: normalizedKey,
+            ctrl: false,
+            alt: false,
+            shift: Boolean(e.shiftKey),
+            active_element_id: document.activeElement?.id || null,
+        });
+    }
+
     switch(normalizedKey) {
         case 'x':
         case 'y':

@@ -72,8 +72,7 @@ Individual maintainers use their own personal SSH keys for manual deployments (s
 
 ### The usage report's password
 
-The workflow reads one more secret, `CAD_A11Y_USAGE_PASSWORD`: the password for `/usage` (see the README's
-"Usage report" section). The password itself never leaves the GitHub runner. The workflow hashes it with
+The workflow reads one more secret, `CAD_A11Y_USAGE_PASSWORD`: the usage report's password. The password itself never leaves the GitHub runner. The workflow hashes it with
 scrypt and sends the hash, base64-encoded, as a push option
 (`-o ci.variable=CAD_A11Y_USAGE_PASSWORD_HASH_B64=...`), which sets that variable on the GitLab pipelines the
 push starts. Base64 because GitLab expands the `$name` parts of a raw hash. `scripts/docker_compose_build.sh`
@@ -132,7 +131,7 @@ git push gitlab master
 git push gitlab v0.x.y
 ```
 
-A manual push carries no usage-report hash, so the deploy it starts turns `/usage` off. To keep it on, send
+A manual push carries no usage-report hash, so the deploy it starts turns the report off. To keep it on, send
 the hash the way the workflow does. The first line asks for the password twice and stops if they differ.
 Your own GitLab role has to meet the minimum role for pipeline variables described above, and the push has to
 carry a new commit or tag: one GitLab already has starts no pipeline.
@@ -232,6 +231,38 @@ For reference, what we run and why:
 | Host-specific config | `.env`, optional | Nothing host-specific is committed |
 
 The `uploads` volume and `UPLOAD_MODEL_DIR` are newer than their advice. They keep participant uploads out of the directory holding the models that ship with the app, which is what stops every upload being served to every visitor.
+
+## How many people it serves at once
+
+The app runs under [waitress](https://docs.pylonsproject.org/projects/waitress/), a production WSGI server,
+in one process with 512 threads (`SERVER_THREADS` in `app/server.py`). Pages that stay open hold threads:
+
+| Page | Threads held |
+| --- | --- |
+| A viewer tab | 1, for `/events` |
+| A study participant's page | 2, for `/events` and the study's `/stream` |
+| A study's control panel | 1, for its stream |
+
+A page keeps its threads while it is open, and until waitress sees its connection close after it closes or
+reloads. Behind Apache that can take until the next heartbeat, up to 25 seconds, when Apache's own write to the
+browser fails.
+
+`app/limits.py` caps the streams open at once: 300 `/events` streams in all and 60 from one address (`MAX_STREAMS`
+and `MAX_STREAMS_PER_CLIENT`), and 100 participant streams across the studies. Past a cap a new stream gets a 503. The pool is
+sized from those caps with 112 threads to spare, so streams alone, control panels aside, cannot fill it.
+
+If every thread is taken all the same, every other request waits until one frees: page loads, renders and `/health`. The
+container log shows waitress's `Task queue depth` warning. Docker then marks the container unhealthy, and the
+`unless-stopped` restart policy does not restart an unhealthy container, so the site stays stuck until pages
+close. A deploy made while more pages are open than there are threads can fail the same way, when they all
+reconnect to the new container at once.
+
+Renders are a separate limit: they queue behind one lock, so each waits for every render ahead of it, however
+many threads there are. A render waiting its turn holds a thread too, so a burst of renders on top of many open
+pages fills the pool sooner than the table says.
+
+To serve more pages, raise `MAX_STREAMS`; `SERVER_THREADS` and the connection limit in `SERVER_OPTIONS` follow it. Do not run more than one
+process: the render caches, the model warm-up queue and the `/events` clients all live in the one process.
 
 ## Where data lives
 

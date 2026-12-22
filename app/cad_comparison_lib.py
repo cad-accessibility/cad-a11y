@@ -43,7 +43,7 @@ from shapely.plotting import plot_polygon
 from shapely import symmetric_difference, from_wkb, to_wkb
 import matplotlib.pyplot as plt
 import io, PIL, json
-from PIL import Image
+from PIL import Image, ImageDraw
 
 
 def compute_imposed_zoom_limits(horizontal_dist, vertical_dist, center_x, center_y, zoom_level, screen_w, screen_h):
@@ -291,6 +291,41 @@ def _decimate_for_display(mesh):
     return simplified if len(simplified.faces) > 0 else mesh
 
 
+def measure_mesh(mesh) -> dict:
+    """How complex a model is, measured as uploaded: after the load's repairs and
+    before _decimate_for_display, so the numbers describe the file, not the copy
+    the display draws (#326).
+
+    Lengths are in the file's own units, which a file does not state, so they
+    compare models made the same way rather than across tools. Each value is
+    measured on its own and left out if it cannot be: a model that will not give
+    one up still loads, and still reports the rest.
+    """
+    stats: dict = {}
+    measures = {
+        "face_count": lambda: int(len(mesh.faces)),
+        "vertex_count": lambda: int(len(mesh.vertices)),
+        "extents": lambda: [float(v) for v in mesh.extents],
+        "body_count": lambda: int(mesh.body_count),
+        "is_watertight": lambda: bool(mesh.is_watertight),
+        "surface_area": lambda: float(mesh.area),
+    }
+    for name, measure in measures.items():
+        try:
+            stats[name] = measure()
+        except Exception:
+            continue
+    if stats.get("is_watertight"):
+        # Only a closed surface has a volume; on an open one the number is noise.
+        try:
+            stats["volume"] = abs(float(mesh.volume))
+        except Exception:
+            pass
+    if "face_count" in stats:
+        stats["simplified"] = stats["face_count"] > MAX_RENDER_FACES
+    return stats
+
+
 # Six-dot computer braille: see _draw_axis_label.
 _AXIS_LETTER_DOTS = {"x": [1, 3, 4, 6], "y": [1, 3, 4, 5, 6], "z": [1, 3, 5, 6]}
 
@@ -340,6 +375,8 @@ class CADComparisonRenderer:
         self.after_model_path = after_model_path
         self.shapes = []
         self.bbox = None
+        # The model as uploaded, before simplifying for display (measure_mesh).
+        self.source_stats = None
         # How normalising moved the model, so its origin can still be found: see
         # _load_models and to_render_space.
         self.model_scale = 1.0
@@ -350,6 +387,7 @@ class CADComparisonRenderer:
         self.screen_size = list(DEFAULT_SCREEN_SIZE)
         self.view_diff_mats = {}
         self.view_cut_polygons = {}
+        self.view_slice_pixel_counts = {}
         self._slice_graphs_ready = False
         self._precompute_in_progress = False
         self._precompute_lock = threading.Lock()
@@ -369,7 +407,9 @@ class CADComparisonRenderer:
         # and front, back and bottom now cut from the reader's side, so a
         # version-3 file holds those three views' slices in reverse order and
         # bottom's mirrored. It must not be mistaken for a warm start.
-        self.cache_version = 4
+        # 5: the Slice Area counts joined it. A version-4 file has none, so loading
+        # one would restore the Difference graph and leave Slice Area flat.
+        self.cache_version = 5
         self.cache_path = self._precompute_cache_path()
         self._model_signature_value = None
         # The framing in force, so a turn reframes but a redraw does not.
@@ -417,6 +457,8 @@ class CADComparisonRenderer:
         fix_inversion(mesh)
         fix_winding(mesh)
         #stitch(mesh)
+        if self.source_stats is None:
+            self.source_stats = measure_mesh(mesh)
         return _decimate_for_display(mesh)
 
     def _load_models(self):
@@ -649,7 +691,7 @@ class CADComparisonRenderer:
 
     # Background precompute is CPU-bound and runs in a plain thread, so without
     # yielding here it can hold the GIL long enough to starve Flask's other
-    # request-handling threads (threaded=True) for the whole job. Sleeping
+    # request-handling threads (waitress's pool) for the whole job. Sleeping
     # briefly and periodically gives those threads regular chances to run. The
     # intervals are tuned to yield often enough to stay responsive while keeping
     # the added wall-clock small (about ten yields per view in each loop).
@@ -703,6 +745,16 @@ class CADComparisonRenderer:
                 diff_mat /= max_diff
             self.view_diff_mats[view_key] = diff_mat
             self.view_cut_polygons[view_key] = cut_faces_list
+            # Same yielding discipline as the two loops above: this is 101 more
+            # rasterizations per view, each a PIL polygon fill plus a numpy count,
+            # so run as a plain loop rather than a comprehension in order to give
+            # Flask's request threads a chance to run.
+            pixel_counts = []
+            for slice_index, poly in enumerate(cut_faces_list, start=1):
+                pixel_counts.append(self._count_raised_pixels(poly, view_key))
+                if slice_index % self._PRECOMPUTE_YIELD_EVERY == 0:
+                    time.sleep(self._PRECOMPUTE_YIELD_SECONDS)
+            self.view_slice_pixel_counts[view_key] = pixel_counts
 
     def start_background_slice_precompute(self):
         """Make the slice data available, computing it only if it is not on disk.
@@ -807,22 +859,29 @@ class CADComparisonRenderer:
                 key: [from_wkb(bytes.fromhex(blob)) for blob in blobs]
                 for key, blobs in payload["slice_cut_polygons"].items()
             }
+            pixel_counts = {
+                key: [int(count) for count in counts]
+                for key, counts in payload["slice_pixel_counts"].items()
+            }
         except (KeyError, TypeError, ValueError):
             return False
 
-        if not diff_mats or set(diff_mats) != set(cut_polygons):
+        if not diff_mats or not (set(diff_mats) == set(cut_polygons) == set(pixel_counts)):
+            return False
+        if any(len(pixel_counts[key]) != len(cut_polygons[key]) for key in cut_polygons):
             return False
 
         self.view_diff_mats = diff_mats
         self.view_cut_polygons = cut_polygons
+        self.view_slice_pixel_counts = pixel_counts
         return True
 
     def _save_precompute_cache(self, signature):
         """Persist what the precompute produced, so a restart does not redo it.
 
-        Both halves are needed: the difference matrices alone leave the slice
+        All three are needed: the difference matrices alone leave the slice
         graph on its flat fallback, because the zoom-filtered profile is computed
-        from the cut polygons.
+        from the cut polygons, and Slice Area reads only the raised-pixel counts.
 
         Best effort. A model that cannot be cached still works, just slowly, so a
         read-only or full disk must not break rendering.
@@ -843,6 +902,10 @@ class CADComparisonRenderer:
             "slice_cut_polygons": {
                 key: [to_wkb(polygon).hex() for polygon in polygons]
                 for key, polygons in self.view_cut_polygons.items()
+            },
+            "slice_pixel_counts": {
+                key: [int(count) for count in counts]
+                for key, counts in self.view_slice_pixel_counts.items()
             },
         }
 
@@ -1066,6 +1129,88 @@ class CADComparisonRenderer:
         
 
     
+    def _count_raised_pixels(self, poly, view_key):
+        """Count raised (on) tactile pixels for a single cross-section polygon.
+
+        Rasterizes the cross-section onto a screen_size grid using the view's
+        full axis window, aspect-corrected the same way get_single_view renders
+        (ax.set_aspect('equal')), so the count reflects the dots actually shown
+        on the display. Independent of the current slice and of zoom. Uses only
+        PIL/numpy (no matplotlib), so it is safe in the background precompute
+        thread.
+
+        This reimplements get_single_view's pixel placement rather than sharing
+        it, so the two have to move together. If get_single_view's aspect
+        handling, anchor, margins or figure padding change, the counts here stop
+        describing what is on the display and the Slice Area graph quietly starts
+        reporting something else. test_count_raised_pixels_matches_rendered_output
+        in tests/test_slice_precompute.py pins the equivalence; keep it passing
+        rather than adjusting it to whatever the new numbers happen to be.
+        """
+        if poly is None or poly.is_empty:
+            return 0
+        if isinstance(poly, Polygon):
+            parts = [poly]
+        elif isinstance(poly, MultiPolygon):
+            parts = list(poly.geoms)
+        else:
+            # Degenerate geometry (e.g. lines from a razor-thin slice): keep polygons only.
+            parts = [g for g in getattr(poly, "geoms", []) if isinstance(g, Polygon)]
+        if not parts:
+            return 0
+
+        width_px, height_px = int(self.screen_size[0]), int(self.screen_size[1])
+        (xmin, xmax), (ymin, ymax) = self.view_limits[self._get_view_index(view_key)]
+        xmin, xmax = float(min(xmin, xmax)), float(max(xmin, xmax))
+        ymin, ymax = float(min(ymin, ymax)), float(max(ymin, ymax))
+        dx, dy = xmax - xmin, ymax - ymin
+        if dx <= 0 or dy <= 0:
+            return 0
+
+        # Match get_single_view's set_aspect('equal'): grow the shorter axis so the
+        # data aspect equals the grid aspect, keeping the window centered.
+        cx, cy = (xmin + xmax) / 2.0, (ymin + ymax) / 2.0
+        grid_aspect = width_px / height_px
+        if dx / dy < grid_aspect:
+            dx = dy * grid_aspect
+        else:
+            dy = dx / grid_aspect
+        xmin, ymin = cx - dx / 2.0, cy - dy / 2.0
+
+        def to_px(coords):
+            return [((pt[0] - xmin) / dx * width_px, (pt[1] - ymin) / dy * height_px) for pt in coords]
+
+        mask = Image.new("L", (width_px, height_px), 0)
+        drawer = ImageDraw.Draw(mask)
+        for part in parts:
+            if part.is_empty or part.exterior is None:
+                continue
+            drawer.polygon(to_px(part.exterior.coords), fill=255)
+            for interior in part.interiors:
+                drawer.polygon(to_px(interior.coords), fill=0)
+        return int(np.count_nonzero(np.asarray(mask)))
+
+    def _get_slice_pixel_count_profile(self, view_key):
+        """Slice Area mode: absolute per-slice raised-pixel counts normalized to
+        [0, 1]. Anchor- and zoom-independent, unlike the difference profile."""
+        # Slice Area is a slice-graph consumer too, so it must also kick off the
+        # (now lazy) precompute; without this it would stay a flat profile until
+        # the Difference graph happened to trigger it. No-op once started.
+        self.start_background_slice_precompute()
+
+        counts = np.asarray(self.view_slice_pixel_counts.get(view_key, []), dtype=float)
+        if counts.size == 0:
+            # Precompute has not reached this view yet. Flag the flat placeholder
+            # the same way the Difference profile does, so the client refreshes
+            # once precompute finishes instead of leaving a flat line on screen.
+            self.slicegraph_ready = False
+            return np.zeros(101, dtype=float)
+        self.slicegraph_ready = True
+        max_count = counts.max()
+        if max_count > 0:
+            counts = counts / max_count
+        return counts
+
     def _map_view_name(self, view_name):
         """Map the viewer's wire token to the renderer's view key.
 
@@ -1854,11 +1999,17 @@ class CADComparisonRenderer:
             if graph_view_name != view_name:
                 graph_view_index = self._get_view_index(graph_view_name)
                 graph_zoom_ax_limits = self.view_limits[graph_view_index]
-            view_diff_mat = self._get_zoom_filtered_slice_profile(
-                graph_view_name,
-                cut_position_int,
-                graph_zoom_ax_limits,
-            )
+            slicegraph_mode = str(params.get("slicegraph_mode", "difference")).lower()
+            if slicegraph_mode == "column-count":
+                # Slice Area: absolute raised-pixel count per slice, independent
+                # of the currently selected slice (issue #48).
+                view_diff_mat = self._get_slice_pixel_count_profile(graph_view_name)
+            else:
+                view_diff_mat = self._get_zoom_filtered_slice_profile(
+                    graph_view_name,
+                    cut_position_int,
+                    graph_zoom_ax_limits,
+                )
 
             # The marker always reflects the current (live) slice position,
             # even when the graph data is locked to an anchor depth.
