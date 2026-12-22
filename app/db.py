@@ -66,15 +66,34 @@ def contacts_db_path() -> Path:
 _local = threading.local()
 _contacts_local = threading.local()
 
+# uploaded_models' measurements (#326), added to older databases by _migrate.
+MODEL_STAT_COLUMNS = {
+    "face_count": "INTEGER",
+    "vertex_count": "INTEGER",
+    "extent_x": "REAL",
+    "extent_y": "REAL",
+    "extent_z": "REAL",
+    "body_count": "INTEGER",
+    "is_watertight": "INTEGER",
+    "surface_area": "REAL",
+    "volume": "REAL",
+    "simplified": "INTEGER",
+    "measured_at": "DATETIME",
+}
+
 _DDL = """
 -- identifier is a workshop participant's first name and nothing else (#237). An
 -- email from the consent dialog is not kept on a session at all: see contacts.
+-- is_team marks a browser a team member flagged at /usage/team, so the usage
+-- report can leave the team's own testing out (#325). It says which browser,
+-- never who: nothing ties it to a person.
 CREATE TABLE IF NOT EXISTS sessions (
     id            TEXT PRIMARY KEY,
     identifier    TEXT,
     consent_given INTEGER,
     is_workshop   INTEGER DEFAULT 0,
     entry_path    TEXT,
+    is_team       INTEGER DEFAULT 0,
     created_at    DATETIME DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     last_seen_at  DATETIME DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );
@@ -89,7 +108,20 @@ CREATE TABLE IF NOT EXISTS uploaded_models (
     file_size     INTEGER,
     sha256        TEXT,
     uploaded_at   DATETIME DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
-    deleted_at    DATETIME
+    deleted_at    DATETIME,
+    -- How complex the model is, measured when it first loads (#326): see
+    -- MODEL_STAT_COLUMNS and cad_comparison_lib.measure_mesh.
+    face_count    INTEGER,
+    vertex_count  INTEGER,
+    extent_x      REAL,
+    extent_y      REAL,
+    extent_z      REAL,
+    body_count    INTEGER,
+    is_watertight INTEGER,
+    surface_area  REAL,
+    volume        REAL,
+    simplified    INTEGER,
+    measured_at   DATETIME
 );
 CREATE INDEX IF NOT EXISTS idx_uploaded_models_session
     ON uploaded_models(session_id, deleted_at);
@@ -218,6 +250,12 @@ def _migrate(conn: sqlite3.Connection) -> int:
         conn.execute("ALTER TABLE sessions ADD COLUMN is_workshop INTEGER DEFAULT 0")
     if "entry_path" not in session_cols:
         conn.execute("ALTER TABLE sessions ADD COLUMN entry_path TEXT")
+    if "is_team" not in session_cols:
+        conn.execute("ALTER TABLE sessions ADD COLUMN is_team INTEGER DEFAULT 0")
+    model_cols = {row["name"] for row in conn.execute("PRAGMA table_info(uploaded_models)")}
+    for column, kind in MODEL_STAT_COLUMNS.items():
+        if column not in model_cols:
+            conn.execute(f"ALTER TABLE uploaded_models ADD COLUMN {column} {kind}")
     return _move_emails_to_contacts(conn, session_cols)
 
 
@@ -372,7 +410,7 @@ def upsert_session(session_id: str, path: Any = None) -> dict[str, Any]:
 
 def get_session(session_id: str) -> dict[str, Any] | None:
     row = _get_conn().execute(
-        "SELECT id, identifier, consent_given, is_workshop, created_at, last_seen_at"
+        "SELECT id, identifier, consent_given, is_workshop, is_team, created_at, last_seen_at"
         " FROM sessions WHERE id = ?",
         (session_id,),
     ).fetchone()
@@ -389,6 +427,18 @@ def save_session_identifier(
         (identifier, 1 if consent_given else 0, 1 if is_workshop else 0, session_id),
     )
     conn.commit()
+
+
+def save_session_team(session_id: str, is_team: bool) -> bool:
+    """Mark or unmark a session as a team member's browser (#325). Returns whether
+    a session with that id exists, so a stale cookie is not reported as marked."""
+    conn = _get_conn()
+    cursor = conn.execute(
+        "UPDATE sessions SET is_team = ? WHERE id = ?",
+        (1 if is_team else 0, session_id),
+    )
+    conn.commit()
+    return cursor.rowcount > 0
 
 
 def save_session_consent(session_id: str, consent_given: bool) -> None:
@@ -489,6 +539,43 @@ def register_model(
         (session_id, filename, original_name, file_size, sha256),
     )
     conn.commit()
+
+
+def save_model_stats(filename: str, stats: dict[str, Any]) -> bool:
+    """Store an upload's measurements (cad_comparison_lib.measure_mesh) on its row.
+
+    Only on a row that exists and has none yet: an upload a demo request made
+    was never registered, so it has no row and gets nothing, and a model loaded
+    again after its renderer was evicted keeps its first measurement. Returns
+    whether a row took them.
+    """
+    extents = list(stats.get("extents") or [])[:3]
+    extents += [None] * (3 - len(extents))
+
+    def flag(name: str) -> int | None:
+        return None if stats.get(name) is None else (1 if stats[name] else 0)
+
+    conn = _get_conn()
+    cursor = conn.execute(
+        """UPDATE uploaded_models SET
+               face_count = ?, vertex_count = ?, extent_x = ?, extent_y = ?, extent_z = ?,
+               body_count = ?, is_watertight = ?, surface_area = ?, volume = ?, simplified = ?,
+               measured_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
+           WHERE filename = ? AND measured_at IS NULL""",
+        (
+            stats.get("face_count"),
+            stats.get("vertex_count"),
+            *extents,
+            stats.get("body_count"),
+            flag("is_watertight"),
+            stats.get("surface_area"),
+            stats.get("volume"),
+            flag("simplified"),
+            filename,
+        ),
+    )
+    conn.commit()
+    return cursor.rowcount > 0
 
 
 def session_owns_model(session_id: str, filename: str) -> bool:

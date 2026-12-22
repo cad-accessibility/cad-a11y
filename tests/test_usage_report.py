@@ -15,7 +15,7 @@ import subprocess
 import sys
 import zipfile
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -895,9 +895,19 @@ def test_the_shortcut_keys_are_the_ones_the_viewer_tracks():
     ).read_text()
     listener = re.search(r"const shortcuts = new Set\(\[(.*?)\]\)", page, re.DOTALL)
     assert listener, "the viewer's keydown listener moved"
-    assert set(re.findall(r"'([^']*)'", listener.group(1))) == set(
-        usage_report.SHORTCUT_KEYS
-    )
+    listened = set(re.findall(r"'([^']*)'", listener.group(1)))
+    # The turn keys are logged by viewer.js when it makes a turn, not by this
+    # listener, which would also count held keys, Ctrl shortcuts and letters
+    # switched off.
+    viewer = (
+        Path(__file__).resolve().parents[1] / "static" / "js" / "viewer.js"
+    ).read_text()
+    turn = re.search(r"turn:\s*\[(.*?)\]", viewer, re.DOTALL)
+    assert turn, "the viewer's turn keys moved"
+    turn_keys = set(re.findall(r"'([^']*)'", turn.group(1)))
+    assert turn_keys == {"i", "k", "j", "l", "u", "o"}
+    assert not listened & turn_keys
+    assert listened | turn_keys == set(usage_report.SHORTCUT_KEYS)
 
 
 def test_the_event_types_are_the_ones_the_server_accepts():
@@ -1147,6 +1157,42 @@ def test_abandoned_sessions_are_counted_apart_from_real_use(usage_db):
     week = _chart(weekly, "Active sessions per week")["rows"][0]
     assert week == ["2026-W10", 1, 3, 2, threshold, 1, 10.0, threshold]
     assert f"fewer than {threshold} renders" in weekly["summary"]
+
+
+def test_the_reader_chooses_the_abandoned_threshold(client, usage_db, enabled):
+    _sessions(usage_db, S1, S2)
+    _renders(usage_db, _renders_for(S1, 2) + _renders_for(S2, 6))
+
+    def weekly(query):
+        report = client.get(f"/usage.json{query}", headers=AUTH).get_json()
+        return report["abandoned_below"], _section(report, "Weekly use")
+
+    threshold, section = weekly("")
+    assert threshold == usage_report.ABANDONED_BELOW_RENDERS
+    assert _tile(section, "Abandoned sessions") == 1
+    threshold, section = weekly("?abandoned=1")
+    assert threshold == 1
+    assert _tile(section, "Abandoned sessions") == 0
+    assert "fewer than 1 renders" in section["summary"]
+    threshold, section = weekly("?abandoned=10")
+    assert _tile(section, "Abandoned sessions") == 2
+    # Anything that is not a whole number from 1 to the cap is the default.
+    # "²" passes str.isdigit but not int(), and a very long number must not be
+    # parsed at all: both used to be a 500.
+    for odd in ("0", "-3", "2.5", "x", "1001", "", "²", "٣x", "9" * 5000):
+        assert weekly(f"?abandoned={odd}")[0] == usage_report.ABANDONED_BELOW_RENDERS, odd
+
+
+def test_the_page_offers_thresholds_and_keeps_them_in_its_links(client, usage_db, enabled):
+    page = client.get("/usage?abandoned=3&workshop=exclude", headers=AUTH).get_data(as_text=True)
+
+    assert '<a href="/usage?workshop=exclude&amp;team=include&amp;abandoned=3">Include team' in page
+    assert 'href="/usage?abandoned=3">Include workshop sessions' in page
+    assert 'href="/usage.json?workshop=exclude&amp;abandoned=3"' in page
+    assert '<a href="/usage?workshop=exclude&amp;abandoned=3" aria-current="true">3</a>' in page
+    assert '<a href="/usage?workshop=exclude">5</a>' in page
+    # The zip holds rows, not the threshold, so its link does not carry it.
+    assert 'href="/usage.zip?workshop=exclude"' in page
 
 
 def test_a_session_counts_as_active_in_each_week_and_in_the_median_of_its_first(
@@ -1432,6 +1478,19 @@ def _entry_path(path, session_id):
         conn.close()
 
 
+# ---------------------------------------------------------------------------
+# Team browsers (#325)
+# ---------------------------------------------------------------------------
+
+
+def _is_team(path, session_id):
+    conn = sqlite3.connect(path)
+    try:
+        return conn.execute("SELECT is_team FROM sessions WHERE id = ?", (session_id,)).fetchone()[0]
+    finally:
+        conn.close()
+
+
 @pytest.mark.parametrize(
     ("sent", "kept"),
     [
@@ -1651,3 +1710,371 @@ def test_a_csv_timestamp_is_written_from_its_parsed_value(usage_db, stored):
     files = _unzip(usage_report.export_zip(usage_db))
 
     assert files["sessions.csv"][0]["created_at"] == "2026-01-01T10:00:00Z"
+def test_the_team_page_needs_the_password(client, usage_db, enabled):
+    assert client.get("/usage/team").status_code == 401
+    assert client.post("/usage/team", data={"team": "1"}).status_code == 401
+
+
+def test_the_session_cookie_is_the_one_the_viewer_sets():
+    from app import server
+
+    assert usage_routes.SESSION_COOKIE == server._SESSION_COOKIE
+
+
+def test_a_browser_without_a_session_has_nothing_to_mark(client, usage_db, enabled):
+    page = client.get("/usage/team", headers=AUTH).get_data(as_text=True)
+
+    assert "no viewer session yet" in page
+    assert "<form" not in page
+
+
+def test_a_cookie_naming_no_session_marks_nothing(client, usage_db, enabled):
+    client.set_cookie(usage_routes.SESSION_COOKIE, S1)
+
+    response = client.post("/usage/team", data={"team": "1"}, headers=AUTH)
+
+    assert response.status_code == 303
+    assert "no viewer session yet" in client.get("/usage/team", headers=AUTH).get_data(as_text=True)
+
+
+def test_marking_and_unmarking_this_browser(client, usage_db, enabled):
+    _sessions(usage_db, S1)
+    client.set_cookie(usage_routes.SESSION_COOKIE, S1)
+    page = client.get("/usage/team", headers=AUTH)
+    assert "is not marked" in page.get_data(as_text=True)
+    assert "form-action 'self'" in page.headers["Content-Security-Policy"]
+
+    response = client.post("/usage/team", data={"team": "1"}, headers=AUTH)
+
+    assert response.status_code == 303
+    assert response.headers["Location"].endswith("/usage/team")
+    assert _is_team(usage_db, S1) == 1
+    assert "is marked" in client.get("/usage/team", headers=AUTH).get_data(as_text=True)
+
+    client.post("/usage/team", data={"team": "0"}, headers=AUTH)
+
+    assert _is_team(usage_db, S1) == 0
+
+
+def test_only_the_team_page_may_post_a_form(client, usage_db, enabled):
+    report = client.get("/usage", headers=AUTH)
+
+    assert "form-action 'none'" in report.headers["Content-Security-Policy"]
+
+
+def test_a_marked_browser_is_left_out_including_what_it_did_before(client, usage_db, enabled):
+    _sessions(usage_db, S1, S2)
+    # S2's renders are recorded before it is marked: they are left out all the same.
+    _renders(usage_db, [{"session_id": S1}, {"session_id": S2}, {"session_id": S2}])
+    client.set_cookie(usage_routes.SESSION_COOKIE, S2)
+    client.post("/usage/team", data={"team": "1"}, headers=AUTH)
+
+    default = _section(client.get("/usage.json", headers=AUTH).get_json(), "Overview")
+    included = _section(
+        client.get("/usage.json?team=include", headers=AUTH).get_json(), "Overview"
+    )
+
+    assert _tile(default, "Sessions") == 1
+    assert _tile(default, "Renders") == 1
+    assert _tile(default, "Team sessions") == "excluded"
+    assert _tile(included, "Sessions") == 2
+    assert _tile(included, "Renders") == 3
+    assert _tile(included, "Team sessions") == 1
+
+
+def test_each_filter_link_keeps_the_other(client, usage_db, enabled):
+    page = client.get("/usage?workshop=exclude", headers=AUTH).get_data(as_text=True)
+
+    assert 'href="/usage"' in page  # include workshops, team still excluded
+    assert 'href="/usage?workshop=exclude&amp;team=include"' in page
+    assert 'href="/usage.json?workshop=exclude"' in page
+    assert 'href="/usage/team"' in page
+
+
+def test_a_database_without_the_team_column_still_reports(usage_db):
+    conn = sqlite3.connect(usage_db)
+    conn.execute("ALTER TABLE sessions DROP COLUMN is_team")
+    conn.commit()
+    conn.close()
+    _sessions(usage_db, S1)
+
+    overview = _section(_build(usage_db, exclude_team=True), "Overview")
+
+    assert _tile(overview, "Sessions") == 1
+
+
+def test_a_demo_station_marks_nothing():
+    assert recording.NullRecorder().mark_team_session(S1, True) is False
+
+
+# ---------------------------------------------------------------------------
+# The contact list, and the team filter in /usage.zip
+# ---------------------------------------------------------------------------
+
+
+def _download(client, path):
+    response = client.get(path, headers=AUTH)
+    assert response.status_code == 200, path
+    assert response.mimetype == "text/csv"
+    assert response.headers["Content-Disposition"].startswith("attachment;")
+    return list(csv.reader(io.StringIO(response.get_data(as_text=True))))
+
+
+def test_the_contact_list_needs_the_password(client, usage_db, enabled):
+    assert client.get("/usage/export/contacts.csv").status_code == 401
+
+
+def test_only_the_contact_list_is_served_from_export(client, usage_db, enabled):
+    for name in ("sessions", "renders", "events", "uploads", "contacts_and_sessions"):
+        assert client.get(f"/usage/export/{name}.csv", headers=AUTH).status_code == 404
+
+
+def test_sessions_csv_says_which_sessions_are_the_teams(client, usage_db, enabled):
+    _sessions(usage_db, S1, S2)
+    _renders(usage_db, [{"session_id": S1}, {"session_id": S2}])
+    client.set_cookie(usage_routes.SESSION_COOKIE, S2)
+    client.post("/usage/team", data={"team": "1"}, headers=AUTH)
+
+    default = _unzip(client.get("/usage.zip", headers=AUTH).data)
+    included = _unzip(client.get("/usage.zip?team=include", headers=AUTH).data)
+
+    assert "is_team" in included["sessions.csv"][0]
+    assert [row["is_team"] for row in default["sessions.csv"]] == ["0"]
+    assert sorted(row["is_team"] for row in included["sessions.csv"]) == ["0", "1"]
+
+
+def test_the_zip_follows_the_team_filter(client, usage_db, enabled):
+    _sessions(usage_db, S1, S2)
+    _renders(usage_db, [{"session_id": S1}, {"session_id": S2}])
+    client.set_cookie(usage_routes.SESSION_COOKIE, S2)
+    client.post("/usage/team", data={"team": "1"}, headers=AUTH)
+
+    default = _unzip(client.get("/usage.zip", headers=AUTH).data)
+    included = _unzip(client.get("/usage.zip?team=include", headers=AUTH).data)
+
+    assert len(default["renders.csv"]) == 1
+    assert len(included["renders.csv"]) == 2
+
+
+def test_the_report_links_to_the_zip_and_contacts_with_its_filters(client, usage_db, enabled):
+    page = client.get("/usage?workshop=exclude&team=include", headers=AUTH).get_data(as_text=True)
+
+    assert 'href="/usage.zip?workshop=exclude&amp;team=include"' in page
+    assert 'href="/usage/export/contacts.csv"' in page
+
+
+def test_the_contact_list_holds_addresses_and_nothing_else(client, usage_db, enabled):
+    _seed(usage_db)
+    db_module.add_contact("reader@example.org")
+    db_module.add_contact("Another@Example.org")
+
+    header, *rows = _download(client, "/usage/export/contacts.csv")
+
+    assert header == ["email"]
+    assert sorted(row[0].lower() for row in rows) == ["another@example.org", "reader@example.org"]
+    assert all(len(row) == 1 for row in rows)
+
+
+def test_a_missing_contacts_database_downloads_a_header_only(client, tmp_path, monkeypatch, enabled):
+    monkeypatch.setattr(db_module, "CONTACTS_DB_PATH", tmp_path / "absent-contacts.db")
+
+    assert _download(client, "/usage/export/contacts.csv") == [["email"]]
+
+
+def test_a_cell_a_spreadsheet_would_run_is_defused():
+    from app import usage_export
+
+    lines = "".join(usage_export._lines(("v",), [("=HYPERLINK(1)",), ("-1",), (-1,), ("ok",)]))
+
+    assert lines.splitlines() == ["v", "'=HYPERLINK(1)", "'-1", "-1", "ok"]
+
+
+# ---------------------------------------------------------------------------
+# Model complexity and repeat uploads (#326)
+# ---------------------------------------------------------------------------
+
+
+def _uploads(path, rows):
+    """Each row: (session, sha256, face_count, extents) or with measured=False."""
+    conn = sqlite3.connect(path)
+    for index, (session, sha, faces, extents) in enumerate(rows):
+        measured = faces is not None
+        conn.execute(
+            "INSERT INTO uploaded_models (session_id, filename, original_name, file_size, sha256,"
+            " uploaded_at, face_count, body_count, is_watertight, simplified,"
+            " extent_x, extent_y, extent_z, measured_at)"
+            " VALUES (?, ?, ?, 1000, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?)",
+            (
+                session, f"f{index}.stl", f"f{index}.stl", sha,
+                f"2026-03-02T10:{index:02d}:00Z",
+                faces, int(bool(faces and faces > 40_000)),
+                *(extents or (None, None, None)),
+                DEFAULT_AT if measured else None,
+            ),
+        )
+    conn.commit()
+    conn.close()
+
+
+def test_repeat_uploads_are_counted_without_showing_a_hash(usage_db):
+    _sessions(usage_db, S1, S2)
+    _uploads(usage_db, [
+        (S1, "aaa", 12, (1, 2, 3)),
+        (S1, "aaa", 12, (1, 2, 3)),     # same file, same session
+        (S2, "aaa", 12, (1, 2, 3)),     # same file, another session
+        (S2, "bbb", 12, (3, 2, 1.005)),  # different file, same geometry within 1%
+        (S2, "ccc", 50_000, (9, 9, 9)),
+    ])
+
+    document = _build(usage_db)
+    section = _section(document, "Uploads")
+
+    assert _tile(section, "Repeats of a file uploaded before") == 2
+    assert _tile(section, "Repeats by the same session") == 1
+    assert _tile(section, "Same geometry as an earlier upload, different file") == 1
+    assert _tile(section, "Measured for complexity") == 5
+    assert _tile(section, "Simplified for display") == "20%"
+    assert _rows(_chart(section, "Model complexity"))["40,000 to 200,000"] == 1
+    assert "aaa" not in json.dumps(document)
+
+
+def test_an_excluded_sessions_upload_does_not_make_a_repeat(usage_db):
+    _sessions(usage_db, S1, S2)
+    conn = sqlite3.connect(usage_db)
+    conn.execute("UPDATE sessions SET is_team = 1 WHERE id = ?", (S1,))
+    conn.commit()
+    conn.close()
+    _uploads(usage_db, [(S1, "aaa", None, None), (S2, "aaa", None, None)])
+
+    section = _section(_build(usage_db, exclude_team=True), "Uploads")
+
+    assert _tile(section, "Uploads") == 1
+    assert _tile(section, "Repeats of a file uploaded before") == 0
+
+
+def test_the_uploads_csv_carries_the_measurements_and_flags(client, usage_db, enabled):
+    _sessions(usage_db, S1)
+    _uploads(usage_db, [(S1, "aaa", 12, (1, 2, 3)), (S1, "aaa", 12, (1, 2, 3))])
+
+    rows = _unzip(client.get("/usage.zip", headers=AUTH).data)["uploads.csv"]
+
+    assert "sha256" not in rows[0]
+    assert [row["repeat_upload"] for row in rows] == ["0", "1"]
+    assert {row["face_count"] for row in rows} == {"12"}
+
+
+# ---------------------------------------------------------------------------
+# Exploration: the paper's timeline, strategy and face-time charts (#327)
+# ---------------------------------------------------------------------------
+
+
+def _at(seconds):
+    return (datetime(2026, 3, 2, 10, 0, tzinfo=UTC) + timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _explorer(path):
+    """S1: six active minutes, turning early and slicing late. S2: one render."""
+    rows = []
+    # First half: four faces, a minute each, depth untouched.
+    for index, view in enumerate(("x-", "y+", "z+", "x-")):
+        rows.append({"session_id": S1, "view": view, "depth": 50.0, "render_mode": "slice", "created_at": _at(60 * index)})
+    # Second half: on x-, six depth moves of 20 seconds each, then outline.
+    for step in range(1, 7):
+        rows.append({"session_id": S1, "view": "x-", "depth": 50.0 + step * 5, "render_mode": "slice", "created_at": _at(240 + 20 * step)})
+    rows.append({"session_id": S1, "view": "x-", "depth": 80.0, "render_mode": "outline", "created_at": _at(360)})
+    # A two-hour gap counts as IDLE_CAP_S, not two hours.
+    rows.append({"session_id": S1, "view": "x-", "depth": 80.0, "render_mode": "outline", "created_at": _at(360 + 7200)})
+    rows.append({"session_id": S2, "created_at": _at(0)})
+    _renders(path, rows)
+    _events(path, [(S1, "keyboard_shortcut", {"key": key}, _at(seconds))
+                   for key, seconds in (("j", 59), ("i", 119), ("l", 179), ("o", 300))]
+            + [(S1, "keyboard_shortcut", {"key": "ArrowUp"}, _at(250))])
+
+
+def test_exploration_reckons_active_time_and_depth_moves(usage_db):
+    _sessions(usage_db, S1, S2)
+    _explorer(usage_db)
+
+    section = _section(_build(usage_db), "Exploration")
+
+    assert _tile(section, "Sessions with renders") == 2
+    assert _tile(section, "Depth moves") == 6
+    assert _tile(section, "Rotation keypresses") == 4
+    timeline = _chart(section, "Session 1: face, depth and render mode over time")
+    assert timeline["caption"].startswith("8.0 active minutes, 4 stays on a face across 3 of the 6 faces, and 6 depth moves")
+    assert [row[1] for row in timeline["rows"]] == ["X−", "Y+", "Z+", "X−"]
+    assert timeline["rows"][-1][2:] == ["Cut, Outline", 6]
+    # The one-render session is too short for a timeline.
+    assert not any(chart["title"].startswith("Session 2") for chart in section["charts"])
+
+
+def test_depths_of_0_50_and_100_land_on_the_depth_lanes_gridlines(usage_db):
+    _sessions(usage_db, S1)
+    _renders(
+        usage_db,
+        [
+            {"session_id": S1, "view": "x-", "depth": depth, "render_mode": "slice", "created_at": _at(60 * index)}
+            for index, depth in enumerate((0.0, 50.0, 100.0, 100.0))
+        ],
+    )
+
+    page = usage_report.render_html(usage_report.build_report(usage_db))
+
+    path = re.search(r'<path class="depth" d="([^"]*)"', page).group(1)
+    drawn = [float(a or b) for a, b in re.findall(r"M[\d.]+,([\d.]+)|V([\d.]+)", path)]
+    gridlines = [float(y) for y in re.findall(r'<line class="grid" x1="80" y1="([\d.]+)"', page)]
+    # 0, 50 and 100 are the bottom, middle and top gridlines, in that order.
+    assert len(gridlines) == 3
+    # The last depth is drawn once more where the final step runs to the end.
+    assert drawn == [gridlines[0], gridlines[1], gridlines[2], gridlines[2]]
+    assert gridlines == sorted(gridlines, reverse=True)
+
+
+def test_the_strategy_chart_splits_each_session_in_half(usage_db):
+    _sessions(usage_db, S1)
+    _explorer(usage_db)
+
+    strategy = _chart(_section(_build(usage_db), "Exploration"), "Strategy: depth moves against turns, per minute")
+
+    # Eight active minutes: three turns and no depth moves in the first four,
+    # one turn and six depth moves in the second.
+    assert strategy["rows"] == [["Session 1", 0.8, 0.0, 0.2, 1.5]]
+    assert "1 of 1 sessions moved toward depth" in strategy["caption"]
+
+
+def test_without_rotation_keys_the_strategy_chart_says_why(usage_db):
+    _sessions(usage_db, S1)
+    _renders(usage_db, [{"created_at": _at(s), "depth": 10.0 * (s // 60)} for s in range(0, 600, 60)])
+
+    strategy = _chart(_section(_build(usage_db), "Exploration"), "Strategy: depth moves against turns, per minute")
+
+    assert strategy["rows"] == []
+    assert "No rotation keypresses are recorded yet" in strategy["caption"]
+
+
+def test_time_on_each_face_uses_active_seconds(usage_db):
+    _sessions(usage_db, S1)
+    _explorer(usage_db)
+
+    faces = _rows(_chart(_section(_build(usage_db), "Exploration"), "Time on each face"))
+
+    assert faces["X−"] == 360  # 60 at the start, 60 back, 120 slicing, 120 of capped idle
+    assert faces["Y+"] == 60
+    assert faces["X+"] == 0
+
+
+def test_the_exploration_charts_draw_and_name_no_session(client, usage_db, enabled):
+    _sessions(usage_db, S1)
+    _explorer(usage_db)
+
+    page = client.get("/usage", headers=AUTH).get_data(as_text=True)
+
+    assert page.count('class="face"') == 1
+    assert 'class="median"' in page and 'class="end"' in page
+    assert S1 not in page
+
+
+def test_a_report_with_no_renders_has_an_empty_exploration(usage_db):
+    section = _section(_build(usage_db), "Exploration")
+
+    assert section["charts"] == []
