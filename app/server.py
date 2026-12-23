@@ -55,6 +55,7 @@ from .braille_display import (
     _DOTPAD_COLS,
 )
 from .cad_comparison_lib import DEFAULT_SCREEN_SIZE, CADComparisonRenderer, RenderResult
+from .x_view import x_side
 from src.converter.render_low_res import dilate_mask, raised_ink_mask, save_binary_array_as_vector_pdf
 
 app = Flask(__name__)
@@ -1245,6 +1246,51 @@ def _coerce_positive_int(value: Any, default: int) -> int:
     return parsed
 
 
+def _normalise_orientation(orientation: Any) -> dict[str, Any] | None:
+    """The request's orientation basis as three float vectors, or None unless it
+    has all three."""
+    if not isinstance(orientation, dict):
+        return None
+
+    def _vec3(value: Any) -> list[float] | None:
+        if not isinstance(value, (list, tuple)) or len(value) != 3:
+            return None
+        out: list[float] = []
+        for component in value:
+            try:
+                out.append(float(component))
+            except (TypeError, ValueError):
+                return None
+        return out
+
+    forward = _vec3(orientation.get("forward"))
+    up = _vec3(orientation.get("up"))
+    right = _vec3(orientation.get("right"))
+    if forward is None or up is None or right is None:
+        return None
+    return {
+        "scheme": str(orientation.get("scheme", "basis-v1")),
+        "forward": forward,
+        "up": up,
+        "right": right,
+    }
+
+
+def _correct_old_x_tokens(params: dict[str, Any], orientation: dict[str, Any] | None) -> None:
+    """Rename x+ and x- in ``params`` to the side ``orientation`` looks from. A page
+    loaded before #268 still sends x- for the view from +X, with a forward vector
+    that says which side it means, and its locked slice graph names the old token
+    too. Without an orientation, the token is trusted."""
+    side = x_side(orientation.get("forward")) if orientation and params["view"] in ("x+", "x-") else None
+    meant = {1: "x+", -1: "x-"}.get(side, params["view"])
+    if meant == params["view"]:
+        return
+    params["view"] = meant
+    locked = str(params.get("slicegraph_view") or "").lower()
+    if locked in ("x+", "x-"):
+        params["slicegraph_view"] = "x-" if locked == "x+" else "x+"
+
+
 def _prepare_render_params(data: dict[str, Any] | None) -> tuple[dict[str, Any], int, bool, str]:
     """Merge incoming request data with defaults and return (params, model_stem, is_pan, fingerprint)."""
     if data is None:
@@ -1255,33 +1301,8 @@ def _prepare_render_params(data: dict[str, Any] | None) -> tuple[dict[str, Any],
     # Normalise view to lowercase string.
     merged["view"] = str(merged.get("view", "")).lower()
 
-    orientation = merged.get("orientation")
-    if isinstance(orientation, dict):
-        def _vec3(value: Any) -> list[float] | None:
-            if not isinstance(value, (list, tuple)) or len(value) != 3:
-                return None
-            out: list[float] = []
-            for component in value:
-                try:
-                    out.append(float(component))
-                except (TypeError, ValueError):
-                    return None
-            return out
-
-        forward = _vec3(orientation.get("forward"))
-        up = _vec3(orientation.get("up"))
-        right = _vec3(orientation.get("right"))
-        if forward is not None and up is not None and right is not None:
-            merged["orientation"] = {
-                "scheme": str(orientation.get("scheme", "basis-v1")),
-                "forward": forward,
-                "up": up,
-                "right": right,
-            }
-        else:
-            merged["orientation"] = None
-    else:
-        merged["orientation"] = None
+    merged["orientation"] = _normalise_orientation(merged.get("orientation"))
+    _correct_old_x_tokens(merged, merged["orientation"])
 
     camera_center = merged.get("camera_center")
     if isinstance(camera_center, (list, tuple)) and len(camera_center) == 2:
@@ -2685,6 +2706,7 @@ def render_export_source():
         merged_params = dict(DEFAULT_RENDER_PARAMS)
         merged_params.update(params)
         merged_params["view"] = str(merged_params.get("view", "")).lower()
+        _correct_old_x_tokens(merged_params, _normalise_orientation(merged_params.get("orientation")))
         merged_params["print_view"] = False
         # The client names the model on this request too. It used to be ignored,
         # so an export handed back whatever model the server-wide value happened

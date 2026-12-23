@@ -769,8 +769,11 @@ def test_turn_mode_steps_run_only_for_people_who_keep_turn_mode():
 def test_default_pose_is_the_study_defaults_on_the_tutorial_mug():
     """The pose most lessons start from is the one the comparison study's
     onboarding used (#207 moved it into that study's definition), so "the handle
-    is on the left" means the same in both."""
-    for field in ("view", "depth", "render_mode", "representation_mode", "compose_scrollbar",
+    is on the left" means the same in both. The study names the view from +X
+    "x-", the token it ran with before #268."""
+    assert comparison_2026.VIEWER_DEFAULTS["view"] == "x-"
+    assert tl.DEFAULT_POSE["view"] == "x+"
+    for field in ("depth", "render_mode", "representation_mode", "compose_scrollbar",
                   "zoom", "reset_pan"):
         assert tl.DEFAULT_POSE[field] == comparison_2026.VIEWER_DEFAULTS[field], field
     # Lesson 8's differs only in the mode and where the slice plane starts,

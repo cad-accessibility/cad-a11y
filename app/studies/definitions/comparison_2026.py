@@ -162,7 +162,9 @@ _LATIN_SQUARE_ROWS: tuple[tuple[str, ...], ...] = (
 # ---------------------------------------------------------------------------
 # Viewer state every model auto-load starts from (issue #163).
 #
-# view "x-" is 180 degrees of yaw from the viewer's own x+ default. It is OpenSCAD's
+# view "x-" uses the X tokens from before #268, when x- was the view from +X; the
+# viewer calls that view x+ now. It is kept as the study ran, since this definition
+# is the record of it and changing it would change protocol_hash. It is OpenSCAD's
 # Right view, seen from +X, so Y increases to the right and Z up: the mug stands
 # upright, and its handle, which points toward -Y in mug.stl, is at the LEFT edge.
 # This comment used to say the right edge, which the geometry never supported;

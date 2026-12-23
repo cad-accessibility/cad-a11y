@@ -239,12 +239,12 @@ def test_a_view_button_shows_its_own_view_and_never_turns_round():
 
 
 def test_a_view_button_looks_from_the_side_it_names():
-    """X plus is the view from +X: the one whose depth points at +X, the token x-.
-    viewFrom finds it from the depth vectors rather than from the token names."""
+    """X plus is the view from +X: the one whose depth points at +X, the token x+
+    since #268. viewFrom finds it from the depth vectors, not the token names."""
     view_from = _code_only(_function("viewFrom"))
     assert "Math.sign(VIEW_BASIS[token].depth[index]) === sign" in view_from
     basis = _view_basis()
-    expected = {("x", 1): "x-", ("x", -1): "x+", ("y", 1): "y+", ("y", -1): "y-", ("z", 1): "z+", ("z", -1): "z-"}
+    expected = {("x", 1): "x+", ("x", -1): "x-", ("y", 1): "y+", ("y", -1): "y-", ("z", 1): "z+", ("z", -1): "z-"}
     for (axis, sign), token in expected.items():
         (found,) = [t for t, b in basis.items() if np.sign(b["depth"]["xyz".index(axis)]) == sign]
         assert found == token
@@ -598,8 +598,7 @@ def test_a_focused_depth_slider_keeps_the_slider_pattern():
 def test_an_axis_key_says_the_axis_the_side_and_how_the_other_two_run():
     """Jen's review asked for a much shorter announcement, with the side said as
     plus or minus: "X from plus, Y right, Z up", or "X+ Y right Z up" in braille.
-    Plus is the side the reader looks from, taken from the depth vector, since
-    the token for the view from +X is x-."""
+    Plus is the side the reader looks from, taken from the depth vector."""
     show = _code_only(_function("showXyzView"))
     assert "cutPlanePhrase" not in show, "the axis key still reads the cut position out"
     assert "${side.letter} from ${side.word}, ${axes.speech}." in show

@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 #### Changed
 *   A study's CSV export calls the slice columns `slice_axis`, `slice_side` and `slice_percent`, which were `cut_axis`, `cut_side` and `cut_percent`. An analysis script that reads them by name needs the new names; a CSV already exported keeps the old ones. A study database with the old names is renamed on start-up, and a closed study's, which opens read-only, still exports its values under the new names.
+*   The X view tokens now read like the Y and Z ones: `x+` is the view from +X (OpenSCAD Right) and `x-` the view from -X (Left). They used to be the other way round. Nothing anyone sees, hears or feels changes. A study's export stores the new tokens for new sessions and keeps the old ones in older sessions' rows; the new `x_view_naming` column of `sessions.csv` says which naming each session used, and `checks.json` lists the older ones. A viewer page opened before the update keeps working, because the server reads its orientation. Anyone calling the render endpoints directly with `x+` or `x-` and no orientation now gets the other side.
 
 ## [v1.0.0-alpha.2] - 2026-10-15
 

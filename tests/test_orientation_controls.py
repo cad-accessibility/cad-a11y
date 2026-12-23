@@ -38,11 +38,11 @@ from src.converter.single_view_stl import _resolve_orientation_basis, get_single
 ROOT = Path(__file__).resolve().parents[1]
 VIEWER_JS = ROOT / "static" / "js" / "viewer.js"
 
-# The viewer's name for each view, and the renderer's. x- is the view from +X,
-# OpenSCAD's Right; the token is historical, the key is not.
+# The viewer's name for each view, and the renderer's. x+ is the view from +X,
+# OpenSCAD's Right (#268).
 TOKEN_TO_VIEW = {
-    "z+": "top", "y-": "front", "x-": "right",
-    "x+": "left", "y+": "back", "z-": "bottom",
+    "z+": "top", "y-": "front", "x+": "right",
+    "x-": "left", "y+": "back", "z-": "bottom",
 }
 
 

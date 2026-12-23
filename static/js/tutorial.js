@@ -342,7 +342,7 @@ const CHECKS = {
     // that sets no view of its own, so the mug is on the display whichever
     // lesson it is.
     const DEFAULT_POSE = {
-        model: PRACTICE_MODEL, view: 'x-', axis_mode: 'keep', depth: 50, render_mode: 'cut',
+        model: PRACTICE_MODEL, view: 'x+', axis_mode: 'keep', depth: 50, render_mode: 'cut',
         representation_mode: 'single', compose_scrollbar: true, zoom: 0.0, reset_pan: true,
     };
 
@@ -1135,7 +1135,7 @@ const CHECKS = {
     const LESSON_SETUP = {
         // "The runner changes the axis and cut without saying which."
         mug_detective: (lesson) => {
-            const views = { x: 'x-', y: 'y-', z: 'z+' };
+            const views = { x: 'x+', y: 'y-', z: 'z+' };
             const axes = Object.keys(views);
             const axis = axes[Math.floor(Math.random() * axes.length)];
             // Along X, never inside the handle loop: the next step asks the

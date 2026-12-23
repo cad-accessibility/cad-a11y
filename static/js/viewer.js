@@ -629,7 +629,7 @@ viewerState.currentSliceDepth = 50;
 // reads it. See activeSliceAxis/displayDepthFromPlanes. (This comment used to
 // say the same thing while the code measured from the maximum.)
 viewerState.slicePlanes = { x: 0.5, y: 0.5, z: 0.5 };
-viewerState.currentView = 'x+';
+viewerState.currentView = 'x-';
 viewerState.currentZoom = 0.0;
 viewerState.currentRenderMode = 'cut';
 viewerState.currentRepresentationMode = 'single';
@@ -846,23 +846,24 @@ const FINE_ZOOM_STEP = 0.01;
 // reader instead, which is why pitch and yaw ran backwards from the default view
 // (#185).
 //
-// The tokens are the names the server, the study logs and the study defaults
-// already use, so they stay. Two of them read backwards: x- is the view from +X
-// (Right) and x+ the view from -X (Left). No one hears a token; viewName() is
-// what gets said.
+// Each token's sign is the side the reader looks from: x+ is the view from +X,
+// as z+ is the view from +Z. Before #268 the X pair was the other way round, and
+// study sessions recorded then still store it that way
+// (docs/STUDY_DATA_EXPORT.md). No one hears a token; viewName() is what gets
+// said.
 const VIEW_BASIS = {
     'z+': { right: [1, 0, 0],  up: [0, 1, 0],  depth: [0, 0, 1] },   // Top
     'z-': { right: [1, 0, 0],  up: [0, -1, 0], depth: [0, 0, -1] },  // Bottom
     'y-': { right: [1, 0, 0],  up: [0, 0, 1],  depth: [0, -1, 0] },  // Front
     'y+': { right: [-1, 0, 0], up: [0, 0, 1],  depth: [0, 1, 0] },   // Back
-    'x-': { right: [0, 1, 0],  up: [0, 0, 1],  depth: [1, 0, 0] },   // Right
-    'x+': { right: [0, -1, 0], up: [0, 0, 1],  depth: [-1, 0, 0] },  // Left
+    'x+': { right: [0, 1, 0],  up: [0, 0, 1],  depth: [1, 0, 0] },   // Right
+    'x-': { right: [0, -1, 0], up: [0, 0, 1],  depth: [-1, 0, 0] },  // Left
 };
 
 // What a view is called wherever a person reads or hears it: OpenSCAD's names,
 // which is what the people this is for already know them as.
 const VIEW_NAMES = {
-    'z+': 'Top', 'z-': 'Bottom', 'y-': 'Front', 'y+': 'Back', 'x-': 'Right', 'x+': 'Left',
+    'z+': 'Top', 'z-': 'Bottom', 'y-': 'Front', 'y+': 'Back', 'x+': 'Right', 'x-': 'Left',
 };
 
 /** The name of a view token. Never leak the token itself to a person. */
@@ -910,7 +911,7 @@ const AXIS_MODE_KEYS = {
 // increase to the right and up, which is what blind co-designers expected on a
 // flat board (Kamath et al., CHI '26).
 const XYZ_AXES = {
-    x: { letter: 'X', views: ['x-', 'x+'] },
+    x: { letter: 'X', views: ['x+', 'x-'] },
     y: { letter: 'Y', views: ['y-', 'y+'] },
     z: { letter: 'Z', views: ['z+', 'z-'] },
 };
@@ -918,10 +919,10 @@ const XYZ_AXES = {
 // Which side each view looks from, in Turn mode's words, spoken and in braille.
 // XYZ mode names the side by the axis instead (axisSide).
 const VIEW_SIDES = {
-    'z+': 'above', 'z-': 'below', 'y-': 'the front', 'y+': 'the back', 'x-': 'the right', 'x+': 'the left',
+    'z+': 'above', 'z-': 'below', 'y-': 'the front', 'y+': 'the back', 'x+': 'the right', 'x-': 'the left',
 };
 const VIEW_SIDES_BRAILLE = {
-    'z+': 'above', 'z-': 'below', 'y-': 'front', 'y+': 'back', 'x-': 'right', 'x+': 'left',
+    'z+': 'above', 'z-': 'below', 'y-': 'front', 'y+': 'back', 'x+': 'right', 'x-': 'left',
 };
 
 viewerState.axisMode = 'turn';
@@ -958,9 +959,9 @@ function describeBasis(basis) {
     return `${axisLabel(basis.depth)} toward you, Right: ${axisLabel(basis.right)}, Up: ${axisLabel(basis.up)}`;
 }
 
-viewerState.orientationRight = [...VIEW_BASIS['x+'].right];
-viewerState.orientationUp = [...VIEW_BASIS['x+'].up];
-viewerState.orientationDepth = [...VIEW_BASIS['x+'].depth];
+viewerState.orientationRight = [...VIEW_BASIS['x-'].right];
+viewerState.orientationUp = [...VIEW_BASIS['x-'].up];
+viewerState.orientationDepth = [...VIEW_BASIS['x-'].depth];
 
 function dotVec3(a, b) {
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -991,11 +992,11 @@ function orientationViewFromDepth(depthVector) {
             return viewToken;
         }
     }
-    return 'x+';
+    return 'x-';
 }
 
 function setOrientationFromView(viewToken) {
-    const basis = VIEW_BASIS[viewToken] || VIEW_BASIS['x+'];
+    const basis = VIEW_BASIS[viewToken] || VIEW_BASIS['x-'];
     viewerState.orientationRight = [...basis.right];
     viewerState.orientationUp = [...basis.up];
     viewerState.orientationDepth = [...basis.depth];
@@ -1258,8 +1259,8 @@ function sideOfView(viewToken = viewerState.currentView) {
 
 /** Which side the reader is looking from in XYZ mode, named by the axis that
  * points at them (#235 review): "X plus" from +X, "Y minus" from -Y, and "X+"
- * and "Y-" in braille. The view tokens cannot be read this way, since x- is the
- * view from +X; the depth vector can. */
+ * and "Y-" in braille. Read from the depth vector, so a basis turned off the
+ * standard views is named too. */
 function axisSide(viewToken = viewerState.currentView) {
     const basis = VIEW_BASIS[viewToken];
     const { axis, sign } = signedAxisOf(basis ? basis.depth : viewerState.orientationDepth);
@@ -1366,7 +1367,7 @@ function showXyzView(viewToken, emit = announceAlert) {
 }
 
 /** The view looking at the object from one side of an axis: from +X (sign 1) is
- * x-, the Right view, whose depth points at +X. */
+ * x+, the Right view, whose depth points at +X. */
 function viewFrom(axis, sign) {
     const index = ['x', 'y', 'z'].indexOf(axis);
     return Object.keys(VIEW_BASIS).find(token => Math.sign(VIEW_BASIS[token].depth[index]) === sign);
@@ -2849,14 +2850,14 @@ function updateDisplayOptions() {
 
 function getLegendAxisForSliceAxis(cutAxis) {
     const legendFromSlice = {
-        'x+': 'z+',
-        'y+': 'x+',
+        'x-': 'z+',
+        'y+': 'x-',
         'z+': 'y+',
-        'x-': 'z-',
-        'y-': 'x-',
+        'x+': 'z-',
+        'y-': 'x+',
         'z-': 'y-',
     };
-    return legendFromSlice [cutAxis] || 'x+';
+    return legendFromSlice [cutAxis] || 'x-';
 }
 
 function updateSideBySideAxisLabels() {
@@ -4843,7 +4844,7 @@ document.addEventListener('DOMContentLoaded', async function() {
     if (location.pathname.replace(/\/+$/, '') === '/workshop' || workshopParams.get('ui') === 'simple') {
         document.body.classList.add('simple-ui');
         // The workshop viewer opens on the y+ face in X-Ray, the orientation and
-        // rendering a session starts from. The full viewer keeps x+ and Filled.
+        // rendering a session starts from. The full viewer keeps x- and Filled.
         // Set directly rather than through updateView/switchToRenderMode so no
         // extra render is sent before the requested model is resolved below.
         viewerState.currentView = 'y+';

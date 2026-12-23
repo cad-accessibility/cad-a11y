@@ -28,14 +28,14 @@
 
     // Face normals and names (matches Python _FACE_NORMALS / _FACE_NAMES).
     const FACE_NORMALS = [
-        [ 0, -1,  0],   // x+
-        [ 0,  1,  0],   // x-
+        [ 0, -1,  0],   // x-
+        [ 0,  1,  0],   // x+
         [ 1,  0,  0],   // y+
         [-1,  0,  0],   // y-
         [ 0,  0,  1],   // z+
         [ 0,  0, -1],   // z-
     ];
-    const FACE_NAMES = ['x+', 'x-', 'y+', 'y-', 'z+', 'z-'];
+    const FACE_NAMES = ['x-', 'x+', 'y+', 'y-', 'z+', 'z-'];
     const WORLD_UP   = [0, 0, 1];
     const d = new Date();
     var first_angle = [];
