@@ -598,8 +598,7 @@ def test_a_focused_depth_slider_keeps_the_slider_pattern():
 def test_an_axis_key_says_the_axis_the_side_and_how_the_other_two_run():
     """Jen's review asked for a much shorter announcement, with the side said as
     plus or minus: "X from plus, Y right, Z up", or "X+ Y right Z up" in braille.
-    Plus is the side the reader looks from, taken from the depth vector, since
-    the token for the view from +X is x-."""
+    Plus is the side the reader looks from, taken from the depth vector."""
     show = _code_only(_function("showXyzView"))
     assert "cutPlanePhrase" not in show, "the axis key still reads the cut position out"
     assert "${side.letter} from ${side.word}, ${axes.speech}." in show

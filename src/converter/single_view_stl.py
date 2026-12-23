@@ -30,8 +30,8 @@ from .plane_intersection_utils import depth_peeling_single_depth_with_bbox, face
 #
 # "left" and "right" were also the wrong way round: the basis filed under "left"
 # looked at the model from +X, which is OpenSCAD's Right view. The keys now name
-# the view they hold. The viewer's wire tokens are unchanged (x- is still the view
-# from +X) and _map_view_name translates them.
+# the view they hold. The viewer's wire tokens, x+ for the view from +X since #268,
+# are translated by _map_view_name.
 VIEW_BASES = {
     "top": (
         np.array([1.0, 0.0, 0.0]),

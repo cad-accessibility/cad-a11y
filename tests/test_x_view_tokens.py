@@ -39,22 +39,31 @@ LAYOUTS = {
 @pytest.fixture(scope="module")
 def renderer(tmp_path_factory):
     """A block with a post near +X/+Y and a step near -Y, so the views from +X
-    and -X are different pictures, not mirror images of one."""
+    and -X are different pictures, not mirror images of one. Its slice data is
+    computed first, so the slice graph is the real one and not the placeholder."""
     parts = [
         trimesh.creation.box(bounds=[[0, 0, 0], [40, 24, 12]]),
         trimesh.creation.box(bounds=[[30, 16, 12], [38, 22, 30]]),
         trimesh.creation.box(bounds=[[2, 0, 12], [14, 6, 18]]),
     ]
-    path = Path(tmp_path_factory.mktemp("asym")) / "asym.stl"
+    folder = Path(tmp_path_factory.mktemp("asym"))
+    path = folder / "asym.stl"
     path.write_text(trimesh.exchange.stl.export_stl_ascii(trimesh.util.concatenate(parts)))
-    return CADComparisonRenderer(str(path), str(path))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("CAD_A11Y_PRECOMPUTE_DIR", str(folder))
+        made = CADComparisonRenderer(str(path), str(path))
+        made.start_background_slice_precompute()
+        assert made._precompute_done.wait(120), "slice precompute did not finish"
+    return made
 
 
 def _image(renderer, view, layout, orientation=None):
     params = {"view": view, "depth": 30, "renderMode": "Cut", "zoom": 0, **LAYOUTS[layout]}
     if orientation is not None:
         params["orientation"] = orientation
-    return renderer.render(params, screen_size=[60, 40]).image
+    image = renderer.render(params, screen_size=[60, 40]).image
+    assert renderer.slicegraph_ready, "drew the placeholder slice graph"
+    return image
 
 
 @pytest.mark.parametrize("layout", LAYOUTS)
@@ -107,6 +116,30 @@ def _js_object(path, pattern):
 def test_the_viewers_panel_labels_name_the_servers_side_by_side_pair():
     labels = _js_object("static/js/viewer.js", r"const legendFromSlice = \{(.*?)\};")
     assert labels == lib.SIDE_BY_SIDE_COMPANION
+
+
+# What a person hears for the view looking from each side (OpenSCAD's names).
+SPOKEN = {
+    (1, 0, 0): ("Right", "the right", "right"), (-1, 0, 0): ("Left", "the left", "left"),
+    (0, 1, 0): ("Back", "the back", "back"), (0, -1, 0): ("Front", "the front", "front"),
+    (0, 0, 1): ("Top", "above", "above"), (0, 0, -1): ("Bottom", "below", "below"),
+}
+
+
+def test_every_name_the_viewer_says_matches_the_side_its_basis_looks_from():
+    source = (ROOT / "static/js/viewer.js").read_text(encoding="utf-8")
+    depth = {
+        token: tuple(int(v) for v in vec.split(","))
+        for token, vec in re.findall(r"'([xyz][+-])': \{[^}]*depth: \[([^\]]*)\]", source)
+    }
+    assert len(depth) == 6
+    tables = {}
+    for name in ("VIEW_NAMES", "VIEW_SIDES", "VIEW_SIDES_BRAILLE"):
+        block = re.search(rf"const {name} = \{{(.*?)\}};", source, re.DOTALL)
+        tables[name] = dict(re.findall(r"'([xyz][+-])': '([^']+)'", block.group(1)))
+    for token, vec in depth.items():
+        assert (tables["VIEW_NAMES"][token], tables["VIEW_SIDES"][token],
+                tables["VIEW_SIDES_BRAILLE"][token]) == SPOKEN[vec], token
 
 
 def test_the_tutorials_mystery_axis_lands_on_each_axis_home_view():
