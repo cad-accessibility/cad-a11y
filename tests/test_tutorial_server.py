@@ -37,9 +37,9 @@ ROOT = Path(__file__).resolve().parents[1]
 LANDMARKS = json.loads((ROOT / "app" / "tutorial_mug.landmarks.json").read_text(encoding="utf-8"))
 
 # The pose every core lesson starts from, as the viewer sends it: the Right view
-# (x-), cut halfway, Cut render, single layout, zoom 0, the scrollbar asked for.
+# (x+), cut halfway, Cut render, single layout, zoom 0, the scrollbar asked for.
 DEFAULT_POSE = {
-    "view": "x-",
+    "view": "x+",
     "orientation": {"scheme": "basis-v1", "forward": [1, 0, 0], "up": [0, 0, 1], "right": [0, 1, 0]},
     "camera_center": None,
     "zoom": 0,
@@ -395,7 +395,7 @@ def test_the_boxes_hold_the_pins_the_render_raised(client, body):
 
 
 def test_in_the_default_pose_the_handle_is_left_of_the_body(client):
-    """x- is the Right view: +Y runs to the right, so a handle toward -Y is on
+    """x+ is the Right view: +Y runs to the right, so a handle toward -Y is on
     the left, which is what the lessons say."""
     answer = client.post("/tutorial/locate", json=pose()).get_json()
     handle, body = answer["landmarks"]["handle"], answer["landmarks"]["body"]

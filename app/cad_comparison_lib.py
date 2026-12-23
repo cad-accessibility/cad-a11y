@@ -263,7 +263,7 @@ class RenderResult:
         # saved print files so two differently framed prints cannot collide.
         # (Previously `axis_limits`.)
         self.framing_bounds = framing_bounds
-        # A coarse label for the view, e.g. "x+". A summary of the orientation
+        # A coarse label for the view, e.g. "right". A summary of the orientation
         # the request carried, not the orientation itself: the full
         # forward/up/right basis stays in the request and is what frames the
         # image above.
@@ -1214,20 +1214,17 @@ class CADComparisonRenderer:
     def _map_view_name(self, view_name):
         """Map the viewer's wire token to the renderer's view key.
 
-        The tokens are kept as they were so logged sessions and the study's
-        defaults still mean the same view, but the x pair is historical: x- is
-        the view from +X (OpenSCAD's Right) and x+ the view from -X (its Left).
-        The keys name the views they are, so "right" here really is the right
-        view. It used to map x- to "left", which read correctly only because
-        the basis stored under "left" was itself the right view.
+        A token's sign is the side the reader looks from: x+ is the view from
+        +X, OpenSCAD's Right. Before #268 the x pair was the other way round,
+        and study sessions recorded then still store it that way.
         """
         view_mapping = {
             "z+": "top",
             "z-": "bottom",
             "y-": "front",
             "y+": "back",
-            "x-": "right",
-            "x+": "left",
+            "x+": "right",
+            "x-": "left",
         }
         return view_mapping.get(view_name.lower(), "top")
     
@@ -1646,31 +1643,31 @@ class CADComparisonRenderer:
 
 
         view_legend = params.get("view", "top")
-        view_cut = "x+"
+        view_cut = "x-"
         if comparison_mode == "side-by-side":
             # In side-by-side mode, keep the current/selected axis on the RIGHT panel.
             # The left legend panel is chosen as a consistent companion view.
-            view_cut = params.get("view", "x+")
+            view_cut = params.get("view", "x-")
             legend_from_cut = {
-                "x+": "z+",
-                "y+": "x+",
+                "x-": "z+",
+                "y+": "x-",
                 "z+": "y+",
-                "x-": "z-",
-                "y-": "x-",
+                "x+": "z-",
+                "y-": "x+",
                 "z-": "y-",
             }
-            view_legend = legend_from_cut.get(view_cut, "x+")
+            view_legend = legend_from_cut.get(view_cut, "x-")
         else:
-            if view_legend == "x+":
+            if view_legend == "x-":
                 view_cut = "y+"
             if view_legend == "y+":
                 view_cut = "z+"
-            if view_legend == "x-":
+            if view_legend == "x+":
                 view_cut = "y-"
             if view_legend == "y-":
                 view_cut = "z-"
             if view_legend == "z-":
-                view_cut = "x-"
+                view_cut = "x+"
         view_name_legend = self._map_view_name(view_legend)
         view_name_cut = self._map_view_name(view_cut)
         

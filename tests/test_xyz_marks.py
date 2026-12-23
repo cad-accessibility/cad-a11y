@@ -272,8 +272,8 @@ def _model_area(raised, strips):
     ("z-", "z", MINUS, True, False, 1, 2),  # Bottom: Y increases toward the bottom
     ("y-", "y", MINUS, True, True, 1, 3),   # Front: X right, Z up
     ("y+", "y", PLUS, False, True, 1, 3),   # Back: X increases to the left
-    ("x-", "x", PLUS, True, True, 2, 3),    # Right view, from +X: Y right, Z up
-    ("x+", "x", MINUS, False, True, 2, 3),  # Left view, from -X: Y increases left
+    ("x+", "x", PLUS, True, True, 2, 3),    # Right view, from +X: Y right, Z up
+    ("x-", "x", MINUS, False, True, 2, 3),  # Left view, from -X: Y increases left
 ])
 def test_the_view_label_names_the_view_and_where_the_axes_increase(
         plate, token, look, sign, column_right, row_above, across, vertical):
@@ -361,7 +361,7 @@ def test_with_the_edge_letters_the_label_is_only_the_letter_and_sign_in_the_corn
     """The edge letters say which way the axes run, so the label is just the
     letter and sign, hard against the top left corner (Josh's alpha review)."""
     look = {"z+": "z", "z-": "z", "y-": "y", "y+": "y", "x-": "x", "x+": "x"}[token]
-    sign = PLUS if token in ("z+", "y+", "x-") else MINUS
+    sign = PLUS if token.endswith("+") else MINUS
     raised = _raised(plate, view=token, show_view_info_box=True, show_axis_letters=True)
     box = raised[0:4, 0:6]
     expected = np.zeros((4, 6), dtype=bool)
@@ -427,8 +427,8 @@ def _edges(raised, strips):
     ("z-", {"right": "x", "bottom": "y"}),  # Bottom: Y now toward the bottom edge
     ("y-", {"right": "x", "top": "z"}),     # Front
     ("y+", {"left": "x", "top": "z"}),      # Back: X increases to the left
-    ("x-", {"right": "y", "top": "z"}),     # Right
-    ("x+", {"left": "y", "top": "z"}),      # Left: Y increases to the left
+    ("x+", {"right": "y", "top": "z"}),     # Right
+    ("x-", {"left": "y", "top": "z"}),      # Left: Y increases to the left
 ])
 def test_each_axis_letter_sits_hard_against_the_edge_it_increases_toward(plate, token, expected):
     raised = _raised(plate, view=token, show_axis_letters=True)

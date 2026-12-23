@@ -403,12 +403,13 @@ def _lesson(lesson_id: str, part: str, title: str, *, minutes: int, steps: list[
 
 # The pose most lessons start from: the mug standing upright, slice plane through its
 # middle from the right, so the U of its walls and base is on the display with
-# the handle loop on the LEFT edge. It is study_protocol.VIEWER_DEFAULTS on the
-# tutorial mug, except that the axis mode is left as the person has it: the view
+# the handle loop on the LEFT edge. It is the same picture as the closed comparison
+# study's VIEWER_DEFAULTS on the tutorial mug, which names this view "x-", the
+# token it had before #268. The axis mode is left as the person has it: the view
 # from the right is the same picture in Turn mode and XYZ mode.
 DEFAULT_POSE: dict[str, Any] = {
     "model": "tutorial_mug",
-    "view": "x-",
+    "view": "x+",
     "axis_mode": "keep",
     "depth": 50,
     "render_mode": "cut",

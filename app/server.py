@@ -1245,6 +1245,21 @@ def _coerce_positive_int(value: Any, default: int) -> int:
     return parsed
 
 
+def _x_view_matching_forward(view: str, orientation: Any) -> str:
+    """x+ or x- as the orientation's forward vector names it, any other view as
+    given. A page loaded before #268 still sends x- for the view from +X, with a
+    forward vector that says which side it means; without one, the token is
+    trusted."""
+    forward = orientation.get("forward") if isinstance(orientation, dict) else None
+    if view not in ("x+", "x-") or not isinstance(forward, (list, tuple)):
+        return view
+    try:
+        forward = tuple(round(float(value)) for value in forward)
+    except (TypeError, ValueError, OverflowError):
+        return view
+    return {(1, 0, 0): "x+", (-1, 0, 0): "x-"}.get(forward, view)
+
+
 def _prepare_render_params(data: dict[str, Any] | None) -> tuple[dict[str, Any], int, bool, str]:
     """Merge incoming request data with defaults and return (params, model_stem, is_pan, fingerprint)."""
     if data is None:
@@ -1282,6 +1297,7 @@ def _prepare_render_params(data: dict[str, Any] | None) -> tuple[dict[str, Any],
             merged["orientation"] = None
     else:
         merged["orientation"] = None
+    merged["view"] = _x_view_matching_forward(merged["view"], merged["orientation"])
 
     camera_center = merged.get("camera_center")
     if isinstance(camera_center, (list, tuple)) and len(camera_center) == 2:
@@ -2684,7 +2700,9 @@ def render_export_source():
         params = request.get_json(silent=True) or {}
         merged_params = dict(DEFAULT_RENDER_PARAMS)
         merged_params.update(params)
-        merged_params["view"] = str(merged_params.get("view", "")).lower()
+        merged_params["view"] = _x_view_matching_forward(
+            str(merged_params.get("view", "")).lower(), merged_params.get("orientation")
+        )
         merged_params["print_view"] = False
         # The client names the model on this request too. It used to be ignored,
         # so an export handed back whatever model the server-wide value happened

@@ -239,12 +239,12 @@ def test_a_view_button_shows_its_own_view_and_never_turns_round():
 
 
 def test_a_view_button_looks_from_the_side_it_names():
-    """X plus is the view from +X: the one whose depth points at +X, the token x-.
-    viewFrom finds it from the depth vectors rather than from the token names."""
+    """X plus is the view from +X: the one whose depth points at +X, the token x+
+    since #268. viewFrom finds it from the depth vectors, not the token names."""
     view_from = _code_only(_function("viewFrom"))
     assert "Math.sign(VIEW_BASIS[token].depth[index]) === sign" in view_from
     basis = _view_basis()
-    expected = {("x", 1): "x-", ("x", -1): "x+", ("y", 1): "y+", ("y", -1): "y-", ("z", 1): "z+", ("z", -1): "z-"}
+    expected = {("x", 1): "x+", ("x", -1): "x-", ("y", 1): "y+", ("y", -1): "y-", ("z", 1): "z+", ("z", -1): "z-"}
     for (axis, sign), token in expected.items():
         (found,) = [t for t, b in basis.items() if np.sign(b["depth"]["xyz".index(axis)]) == sign]
         assert found == token

@@ -378,7 +378,7 @@ class TestViewerDefaults:
         assert defaults["depth"] == 50
         assert defaults["zoom"] == 0.0
         assert defaults["reset_pan"] is True
-        # 180 degrees of yaw from the viewer's own x+ default: OpenSCAD's Right
-        # view, which stands the mug upright with its handle (toward -Y in the
-        # STL) at the left edge.
+        # OpenSCAD's Right view, from +X, which stands the mug upright with its
+        # handle (toward -Y in the STL) at the left edge. "x-" is that view's
+        # token from before #268, when the study ran; the viewer calls it x+ now.
         assert defaults["view"] == "x-"

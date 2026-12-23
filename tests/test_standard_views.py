@@ -48,9 +48,8 @@ OPENSCAD = {
     "left":   {"right": [0, -1, 0], "up": [0, 0, 1],  "toward_viewer": [-1, 0, 0]},
 }
 
-# The viewer's tokens. Kept for the study logs and defaults; the x pair reads
-# backwards (x- is the view from +X).
-TOKENS = {"z+": "top", "z-": "bottom", "y-": "front", "y+": "back", "x-": "right", "x+": "left"}
+# The viewer's tokens: each sign is the side the reader looks from (#268).
+TOKENS = {"z+": "top", "z-": "bottom", "y-": "front", "y+": "back", "x+": "right", "x-": "left"}
 
 
 def _js_view_basis() -> dict[str, dict[str, np.ndarray]]:
