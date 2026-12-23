@@ -133,8 +133,14 @@ def test_the_codebook_carries_the_studys_own_phases_and_steps():
     assert "rocking_chair" in book["model"]["Levels"]
 
 
-def test_the_view_token_that_reads_backwards_is_said_to():
-    assert "opposite" in export.LONG_COLUMN_DOCS["view"]["Levels"]["x-"]
+def test_the_x_view_tokens_name_the_side_seen_from_and_their_old_meaning():
+    """x+ is the view from +X since #268; before it, the same token meant -X."""
+    levels = export.LONG_COLUMN_DOCS["view"]["Levels"]
+    assert "(+X)" in levels["x+"] and "OpenSCAD Right" in levels["x+"]
+    assert "(-X)" in levels["x-"] and "OpenSCAD Left" in levels["x-"]
+    for token in ("x+", "x-"):
+        assert "before #268" in levels[token]
+        assert "opposite" not in levels[token]
 
 
 # ---------------------------------------------------------------------------
@@ -520,6 +526,101 @@ def test_data_all_from_after_the_fix_carries_no_caveat(store):
     with _archive(store) as bundle:
         assert "100 minus" not in json.loads(bundle.read("long.json"))["depth"]["Description"]
         assert "100 minus" not in bundle.read("README.txt").decode("utf-8")
+
+
+def test_which_x_view_naming_each_session_used_is_reported_not_translated(store):
+    """Before #268, x- was the view from +X. The rows keep their tokens; sessions.csv
+    and the checks say which naming each session used, read from the forward vector."""
+    old = _session(store, code="P-OLD")
+    _seen_from(store, old, "x-", [1, 0, 0])
+    _seen_from(store, old, "x+", [-1, 0, 0])
+    _complete(store, old)
+    new = _session(store, code="P-NEW")
+    _seen_from(store, new, "x+", [1, 0, 0])
+    _seen_from(store, new, "x-", [-1, 0, 0])
+    _complete(store, new)
+    mixed = _session(store, code="P-MIX")
+    _seen_from(store, mixed, "x-", [1, 0, 0])
+    _seen_from(store, mixed, "x+", [1, 0, 0])
+    _complete(store, mixed)
+    top = _session(store, code="P-TOP")
+    _seen_from(store, top, "z+", [0, 0, 1])
+    _complete(store, top)
+    bare = _session(store, code="P-BARE")
+    _render(store, bare, view="x-")
+    _complete(store, bare)
+
+    report = export.run_checks(store)
+    items = _finding(report, "before_x_view_rename")["items"]
+    assert [(item["participant_code"], item["recorded"]) for item in items] == [
+        ("P-OLD", "before #268"), ("P-MIX", "mixed"),
+    ]
+    assert report["problems"] == 0, "a caveat about the data, not a fault in it"
+
+    with _archive(store) as bundle:
+        rows = _rows(bundle, "sessions.csv")
+        codebook = json.loads(bundle.read("long.json"))
+        sessions_book = json.loads(bundle.read("sessions.json"))
+        readme = bundle.read("README.txt").decode("utf-8")
+        long_views = [row["view"] for row in _rows(bundle, "long.csv") if row["event_type"] == "render"]
+    assert {row["participant_code"]: row["x_view_naming"] for row in rows} == {
+        "P-OLD": "before #268", "P-NEW": "after #268", "P-MIX": "mixed", "P-TOP": "", "P-BARE": "",
+    }
+    assert set(sessions_book["x_view_naming"]["Levels"]) == {"before #268", "after #268", "mixed"}
+    assert long_views[:2] == ["x-", "x+"], "stored tokens are exported as recorded"
+    assert "x_view_naming" in codebook["view"]["Description"]
+    assert "x_view_naming" in readme
+
+
+def test_x_view_naming_falls_back_to_the_slice_side_without_an_orientation(store):
+    old = _session(store, code="P-OLD")
+    _render(store, old, view="x-", slice_axis="x", slice_side="right")
+    _complete(store, old)
+    new = _session(store, code="P-NEW")
+    _render(store, new, view="x+", slice_axis="x", slice_side="right")
+    _render(store, new, view="x-", slice_axis="x", slice_side="left")
+    _complete(store, new)
+    other_axis = _session(store, code="P-Y")
+    _render(store, other_axis, view="x-", slice_axis="y", slice_side="right")
+    _complete(store, other_axis)
+
+    namings = export.x_view_namings(store)
+    assert namings == {old: "before #268", new: "after #268"}
+
+
+def test_x_view_naming_reads_a_closed_read_only_database_with_the_cut_names(store, tmp_path):
+    """A closed study's database opens read-only and is never migrated, so its
+    slice columns may still be called cut_* (#309)."""
+    old = _session(store, code="P-OLD")
+    _render(store, old, view="x-", slice_axis="x", slice_side="right")
+    _complete(store, old)
+    new = _session(store, code="P-NEW")
+    _seen_from(store, new, "x+", [1, 0, 0])
+    _complete(store, new)
+    store._local.__dict__.clear()
+    conn = sqlite3.connect(str(store.db_path))
+    for name, legacy in (("slice_axis", "cut_axis"), ("slice_side", "cut_side"), ("slice_percent", "cut_percent")):
+        conn.execute(f"ALTER TABLE study_renders RENAME COLUMN {name} TO {legacy}")
+    conn.commit()
+    conn.close()
+
+    closed = StudyStore(store.db_path, tmp_path / "logs", read_only=True)
+    try:
+        assert export.x_view_namings(closed) == {old: "before #268", new: "after #268"}
+        report = export.run_checks(closed)
+    finally:
+        closed._local.__dict__.clear()
+    items = _finding(report, "before_x_view_rename")["items"]
+    assert [item["participant_code"] for item in items] == ["P-OLD"]
+
+
+def test_data_all_with_the_new_x_naming_carries_no_caveat(store):
+    session_id = _session(store)
+    _seen_from(store, session_id, "x+", [1, 0, 0])
+    _complete(store, session_id)
+    with _archive(store) as bundle:
+        assert "x_view_naming" not in json.loads(bundle.read("long.json"))["view"]["Description"]
+        assert "before #268" not in bundle.read("README.txt").decode("utf-8")
 
 
 def _first_model_step(order=("chair", "washer", "cube")):

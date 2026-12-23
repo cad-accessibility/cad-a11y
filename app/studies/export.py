@@ -56,7 +56,12 @@ from typing import IO, Any
 
 from . import protocol
 from .definition import Status, Study
-from .store import LONG_EXPORT_COLUMNS, StudyStore, idle_timeout_seconds
+from .store import (
+    LONG_EXPORT_COLUMNS,
+    StudyStore,
+    _axis_render_value,
+    idle_timeout_seconds,
+)
 from .version import app_version
 
 # ---------------------------------------------------------------------------
@@ -112,8 +117,14 @@ _VIEW_LEVELS = {
     "z-": "Seen from below (-Z), OpenSCAD Bottom",
     "y-": "Seen from the front (-Y), OpenSCAD Front",
     "y+": "Seen from the back (+Y), OpenSCAD Back",
-    "x-": "Seen from the right, the +X side, OpenSCAD Right. The token names the opposite side",
-    "x+": "Seen from the left, the -X side, OpenSCAD Left. The token names the opposite side",
+    "x+": (
+        "Seen from the right (+X), OpenSCAD Right. Sessions whose x_view_naming in sessions.csv "
+        "is 'before #268' stored this token for the view from the left (-X)"
+    ),
+    "x-": (
+        "Seen from the left (-X), OpenSCAD Left. Sessions whose x_view_naming in sessions.csv "
+        "is 'before #268' stored this token for the view from the right (+X)"
+    ),
 }
 
 LONG_COLUMN_DOCS: dict[str, dict[str, Any]] = {
@@ -240,6 +251,7 @@ SESSION_COLUMNS: tuple[str, ...] = (
     "protocol_hash",
     "app_version",
     "view_convention",
+    "x_view_naming",
     "events",
     "renders",
     "log_file",
@@ -307,6 +319,19 @@ SESSION_COLUMN_DOCS: dict[str, dict[str, Any]] = {
             "mixed": "Rows of both kinds, which no single release records. Worth a look",
         },
     },
+    "x_view_naming": {
+        "Description": (
+            "Which naming of the two X views (#268) the session's rows use, read from the forward "
+            "vector of its renders in the x+ and x- views, or from slice_side where a render has "
+            "no orientation. Blank when it has no X-view render that says which. The rows keep "
+            "the tokens they were recorded with."
+        ),
+        "Levels": {
+            "before #268": "x- is the view from the right (+X) and x+ the view from the left (-X)",
+            "after #268": "x+ is the view from the right (+X) and x- the view from the left (-X), as with Y and Z",
+            "mixed": "Rows of both kinds, as from a session running when the change was deployed. Worth a look",
+        },
+    },
     "events": {"Description": "Event rows the database holds for the session."},
     "renders": {"Description": "Render rows the database holds for the session."},
     "log_file": {"Description": "The session's JSONL log, under logs/ in the archive."},
@@ -323,17 +348,32 @@ BEFORE_VIEW_FIX_NOTE = (
 )
 
 
-def long_codebook(study: Study, *, before_view_fix: bool = False) -> dict[str, Any]:
+BEFORE_X_VIEW_RENAME_NOTE = (
+    "Some sessions here were recorded before the X views were renamed (#268); checks.json and the "
+    "x_view_naming column of sessions.csv say which. In those sessions x- is the view from the "
+    "right (+X) and x+ the view from the left (-X), the other way round from later sessions. The "
+    "rows keep the tokens they were recorded with, so read each session's X rows by its naming "
+    "before pooling them; docs/STUDY_DATA_EXPORT.md in the repository explains."
+)
+
+
+def long_codebook(
+    study: Study, *, before_view_fix: bool = False, before_x_view_rename: bool = False
+) -> dict[str, Any]:
     """The long CSVs' codebook, with this study's own phases and steps.
 
     ``before_view_fix`` says some sessions predate #185. The depth and angle
     entries then say so where they are read, since someone holding only the
     archive would otherwise read those sessions' depths backwards (#258 review).
+    ``before_x_view_rename`` does the same for the view column when some
+    sessions use the X tokens from before #268.
     """
     book = {name: dict(LONG_COLUMN_DOCS[name]) for name in LONG_EXPORT_COLUMNS}
     if before_view_fix:
         for name in ("depth", "orientation_x", "orientation_y", "orientation_z", "orientation_basis"):
             book[name]["Description"] = f"{book[name]['Description']} {BEFORE_VIEW_FIX_NOTE}"
+    if before_x_view_rename:
+        book["view"]["Description"] = f"{book['view']['Description']} {BEFORE_X_VIEW_RENAME_NOTE}"
     phases: dict[str, str] = {}
     steps: dict[str, str] = {}
     for step in study.steps:
@@ -369,7 +409,7 @@ def _finding(check_id: str, title: str, explanation: str, items: list[dict[str, 
 
 # Findings that describe the data rather than a fault in it. They are listed,
 # and not counted as problems.
-_INFORMATIONAL = frozenset({"still_active", "before_view_fix"})
+_INFORMATIONAL = frozenset({"still_active", "before_view_fix", "before_x_view_rename"})
 
 
 def _stops_running(study: Study | None) -> bool:
@@ -577,6 +617,22 @@ def run_checks(
             ],
         )
     )
+    findings.append(
+        _finding(
+            "before_x_view_rename",
+            "Sessions recorded with the X views' old names (#268)",
+            "In these x- is the view from the right (+X) and x+ the view from the left (-X), the "
+            "other way round from later sessions. The rows keep the tokens they were recorded "
+            "with. Told apart by the forward vector stored with each render in those views, or "
+            "by slice_side where a render has none. Sessions not listed use the new names, or "
+            "have no X-view render that says which. docs/STUDY_DATA_EXPORT.md explains.",
+            [
+                {"study_session_id": session_id, "participant_code": codes.get(session_id), "recorded": naming}
+                for session_id, naming in sorted(x_view_namings(store).items())
+                if naming != "after #268"
+            ],
+        )
+    )
 
     if study is not None:
         findings.append(
@@ -637,6 +693,36 @@ def view_conventions(store: StudyStore) -> dict[int, str]:
             continue
         sides.setdefault(int(row["study_session_id"]), set()).add(side)
     return {session_id: "mixed" if len(found) > 1 else next(iter(found)) for session_id, found in sides.items()}
+
+
+def _x_view_side(row: sqlite3.Row, columns: set[str]) -> int | None:
+    """+1 when an X-view render looks from +X, -1 from -X, None when the row cannot
+    say. Read from the forward vector, or from slice_side (cut_side in a database
+    never migrated past #309) when there is no orientation."""
+    if row["orientation"] is not None:
+        try:
+            forward = tuple(round(float(value)) for value in json.loads(row["orientation"]).get("forward"))
+        except (TypeError, ValueError, AttributeError, OverflowError):
+            return None
+        return {(1, 0, 0): 1, (-1, 0, 0): -1}.get(forward)
+    if _axis_render_value(row, columns, "slice_axis") != "x":
+        return None
+    return {"right": 1, "left": -1}.get(_axis_render_value(row, columns, "slice_side"))
+
+
+def x_view_namings(store: StudyStore) -> dict[int, str]:
+    """Which naming of the X views (#268) each session's rows use: before it, x- was
+    the view from +X. A session with no X-view render that says which is left out."""
+    conn = store.connection()
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(study_renders)")}
+    namings: dict[int, set[str]] = {}
+    for row in conn.execute("SELECT * FROM study_renders WHERE view IN ('x+', 'x-')"):
+        side = _x_view_side(row, columns)
+        if side is None:
+            continue
+        naming = "after #268" if (side > 0) == (row["view"] == "x+") else "before #268"
+        namings.setdefault(int(row["study_session_id"]), set()).add(naming)
+    return {session_id: "mixed" if len(found) > 1 else next(iter(found)) for session_id, found in namings.items()}
 
 
 def _steps_without_their_model(store: StudyStore, study: Study) -> list[dict[str, Any]]:
@@ -739,7 +825,9 @@ def readable_copy(db_path: Path, log_dir: Path) -> Iterator[tuple[Path, StudySto
         yield copy, store
 
 
-def _session_rows(store: StudyStore, conventions: dict[int, str]) -> Iterator[dict[str, Any]]:
+def _session_rows(
+    store: StudyStore, conventions: dict[int, str], x_namings: dict[int, str]
+) -> Iterator[dict[str, Any]]:
     for session in store.all_sessions():
         counts = store.session_counts(int(session["id"]))
         yield {
@@ -756,13 +844,14 @@ def _session_rows(store: StudyStore, conventions: dict[int, str]) -> Iterator[di
             "protocol_hash": session.get("protocol_hash"),
             "app_version": session.get("app_version"),
             "view_convention": conventions.get(int(session["id"])),
+            "x_view_naming": x_namings.get(int(session["id"])),
             "events": counts["events"],
             "renders": counts["renders"],
             "log_file": Path(str(session.get("log_path") or "")).name or None,
         }
 
 
-def _readme(study: Study, *, before_view_fix: bool) -> str:
+def _readme(study: Study, *, before_view_fix: bool, before_x_view_rename: bool) -> str:
     lines = [
         f"{study.title} ({study.slug}), exported by cad-a11y {app_version()} at {_utc_now()}.",
         "",
@@ -785,6 +874,8 @@ def _readme(study: Study, *, before_view_fix: bool) -> str:
     ]
     if before_view_fix:
         lines += [BEFORE_VIEW_FIX_NOTE, ""]
+    if before_x_view_rename:
+        lines += [BEFORE_X_VIEW_RENAME_NOTE, ""]
     return "\n".join(lines)
 
 
@@ -837,17 +928,21 @@ def build_archive(
                 _add_file(bundle, path, name, manifest_files)
 
             conventions = view_conventions(store)
+            x_namings = x_view_namings(store)
             sessions_path = scratch / "sessions.csv"
             with sessions_path.open("w", encoding="utf-8", newline="") as handle:
-                _write_csv(handle, SESSION_COLUMNS, _session_rows(store, conventions))
+                _write_csv(handle, SESSION_COLUMNS, _session_rows(store, conventions, x_namings))
             _add_file(bundle, sessions_path, "sessions.csv", manifest_files)
 
             checks = run_checks(store, log_dir, study=study, export_failures=failures)
             before_view_fix = any(side != "after #185" for side in conventions.values())
-            _add_bytes(bundle, "long.json", _json_bytes(long_codebook(study, before_view_fix=before_view_fix)), manifest_files)
+            before_x_view_rename = any(naming != "after #268" for naming in x_namings.values())
+            codebook = long_codebook(study, before_view_fix=before_view_fix, before_x_view_rename=before_x_view_rename)
+            _add_bytes(bundle, "long.json", _json_bytes(codebook), manifest_files)
             _add_bytes(bundle, "sessions.json", _json_bytes(session_codebook(study)), manifest_files)
             _add_bytes(bundle, "checks.json", _json_bytes(checks), manifest_files)
-            _add_bytes(bundle, "README.txt", _readme(study, before_view_fix=before_view_fix).encode("utf-8"), manifest_files)
+            readme = _readme(study, before_view_fix=before_view_fix, before_x_view_rename=before_x_view_rename)
+            _add_bytes(bundle, "README.txt", readme.encode("utf-8"), manifest_files)
 
             log_files = sorted(log_dir.glob("*.jsonl")) if log_dir.is_dir() else []
             for path in log_files:

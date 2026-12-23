@@ -196,10 +196,10 @@ for anything that cannot live with the convention.
 Blank in all four columns means no orientation was recorded, which is not the
 same as zero.
 
-### What the `view` tokens mean, and the one that reads backwards
+### What the `view` tokens mean
 
-`view` holds the token the viewer has used since long before #185. For Y and Z it
-names the side the reader is on; for X it names the opposite one:
+`view` holds the viewer's token for the view. Its sign names the side the reader
+is on, for all three axes:
 
 | `view` | Reader is on | OpenSCAD view | `slice_side` |
 |---|---|---|---|
@@ -207,15 +207,42 @@ names the side the reader is on; for X it names the opposite one:
 | `z-` | −Z | Bottom | `below` |
 | `y-` | −Y | Front | `front` |
 | `y+` | +Y | Back | `back` |
-| `x-` | **+X** | Right | `right` |
-| `x+` | **−X** | Left | `left` |
+| `x+` | +X | Right | `right` |
+| `x-` | −X | Left | `left` |
 
-So an `x-` row is the view from the +X side, not the −X side. Nobody hears these
-tokens — the viewer says "seen from the right" and never "x minus" — but they are
-in this data, so anyone filtering on `view` has to know about the flip. Renaming
-them would silently change what every stored row means, including the sessions
-already collected, which is why they stand. Use `slice_side` where you want a name
-that reads the way it sounds.
+That holds for sessions recorded after #268. Before it, the two X tokens were the
+other way round: `x-` was the view from +X (Right) and `x+` the view from −X
+(Left). Nobody hears these tokens, since the viewer says "seen from the right"
+and never "x minus", so what participants heard and felt did not change. The
+stored rows keep the tokens they were recorded with, so the same view can be
+`x-` in an older session and `x+` in a newer one. Read the next section before
+filtering on `view` for X. `slice_side` names the side in words and means the
+same thing in every session.
+
+### Telling the two X namings apart (#268)
+
+The export says which naming each session used, and does not change the rows.
+
+* **`x_view_naming` in `sessions.csv`** is `before #268`, `after #268` or `mixed`
+  for every session with an X-view render that says which, and blank for the
+  rest. `checks.json` lists the sessions that are not `after #268`, and when there
+  are any, the codebook's `view` entry and the zip's README say so too.
+* **How it is read.** On a row whose `view` is `x+` or `x-`, the `forward` vector
+  in `orientation_basis` points at the reader's side: `[1, 0, 0]` from +X,
+  `[-1, 0, 0]` from −X. So `x-` with `forward` `[1, 0, 0]`, or `x+` with
+  `[-1, 0, 0]`, is the old naming, and `x+` with `[1, 0, 0]`, or `x-` with
+  `[-1, 0, 0]`, the new one. A row with no orientation falls back to
+  `slice_side` when `slice_axis` is `x`: `right` is +X and `left` is −X. Any other
+  row is left out.
+* **`mixed`** means a session has rows of both kinds, as from a session running
+  when the change was deployed. A viewer page opened before the deploy keeps
+  sending the old tokens; the server reads its `forward` vector and records the
+  view under the new token, so a session's rows switch naming at that point.
+* **To pool sessions**, translate the X rows of `before #268` sessions (swap
+  `x+` and `x-`), or work from `slice_side` or `forward`, which never changed.
+* **The closed comparison study** ran entirely before #268. Its definition still
+  names its starting view `x-`, the view from +X, because the definition is the
+  record of what ran and its protocol hash would change otherwise.
 
 ### Sessions from before the orientation fix (#185) read differently
 
@@ -233,7 +260,7 @@ sessions from either side of it without accounting for this.
 * **Depth.** Front (`y-`), back (`y+`) and bottom (`z-`) used to measure depth in
   from the far side. They now measure it from the surface nearest the reader, as
   the other three always did, so the same plane reads as `100 - depth`: 30%
-  before the fix is 70% after. Rows in `z+`, `x-` and `x+` are unaffected.
+  before the fix is 70% after. Rows in `z+`, `x+` and `x-` are unaffected.
 * **Angles.** Those three views were stored as mirror images rather than
   rotations, so the angles derived from them before the fix do not describe a
   turn that could have happened. After the fix every stored basis is a rotation
