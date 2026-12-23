@@ -8,14 +8,22 @@ sends the old tokens, has to get the picture it asked for.
 
 from __future__ import annotations
 
+import json
+import re
 from pathlib import Path
 
 import numpy as np
 import pytest
 import trimesh
 
+import app.cad_comparison_lib as lib
+import app.db as db_module
 from app import server
 from app.cad_comparison_lib import CADComparisonRenderer
+from app.server import app as flask_app
+from app.x_view import x_side
+
+ROOT = Path(__file__).resolve().parents[1]
 
 # The bases the viewer sends for the two X views (static/js/viewer.js VIEW_BASIS).
 FROM_PLUS_X = {"scheme": "basis-v1", "forward": [1, 0, 0], "up": [0, 0, 1], "right": [0, 1, 0]}
@@ -67,6 +75,48 @@ def test_the_renderer_names_x_plus_right_and_x_minus_left(renderer):
     assert renderer._map_view_name("x-") == "left"
 
 
+@pytest.mark.parametrize("view,legend,cut", [
+    ("x+", "bottom", "right"),
+    ("x-", "top", "left"),
+    ("y-", "right", "front"),
+    ("y+", "left", "back"),
+])
+def test_side_by_side_shows_the_same_pair_as_before(renderer, monkeypatch, view, legend, cut):
+    """Right has Bottom beside it and Left has Top, as before #268; Front and Back
+    have Right and Left. The orientation does not reach the companion panel, so
+    only its view key says which it is."""
+    seen = []
+    real = lib.get_side_view
+
+    def spy(shape, bbox, cut_depth, view_key_legend, view_key_cut, *args, **kwargs):
+        seen.append((view_key_legend, view_key_cut))
+        return real(shape, bbox, cut_depth, view_key_legend, view_key_cut, *args, **kwargs)
+
+    monkeypatch.setattr(lib, "get_side_view", spy)
+    _image(renderer, view, "side-by-side")
+    assert seen == [(legend, cut)]
+
+
+def _js_object(path, pattern):
+    source = (ROOT / path).read_text(encoding="utf-8")
+    block = re.search(pattern, source, re.DOTALL)
+    assert block, f"{pattern} not found in {path}"
+    return dict(re.findall(r"'?([xyz][+-]?)'?\s*:\s*'([xyz][+-])'", block.group(1)))
+
+
+def test_the_viewers_panel_labels_name_the_servers_side_by_side_pair():
+    labels = _js_object("static/js/viewer.js", r"const legendFromSlice = \{(.*?)\};")
+    assert labels == lib.SIDE_BY_SIDE_COMPANION
+
+
+def test_the_tutorials_mystery_axis_lands_on_each_axis_home_view():
+    """mug_detective picks an axis and shows its home view, what X, Y or Z gives."""
+    views = _js_object("static/js/tutorial.js", r"const views = \{(.*?)\};")
+    homes = re.findall(r"([xyz]): \{ letter: '[XYZ]', views: \['([xyz][+-])'",
+                       (ROOT / "static/js/viewer.js").read_text(encoding="utf-8"))
+    assert views == dict(homes) == {"x": "x+", "y": "y-", "z": "z+"}
+
+
 # ---------------------------------------------------------------------------
 # A page loaded before the deploy
 # ---------------------------------------------------------------------------
@@ -108,12 +158,72 @@ def test_other_views_are_never_changed():
     assert params["view"] == "y-"
 
 
-@pytest.mark.parametrize("orientation", [
-    {"forward": "100"},
-    {"forward": [float("nan"), 0, 0]},
-    {"forward": [float("inf"), 0, 0]},
-    {"forward": ["a", 0, 0]},
-    "not a dict",
+def test_an_old_pages_locked_slice_graph_is_read_the_same_way():
+    """The slice graph stays on the view it was locked on, under the page's token."""
+    stale, _, _, _ = server._prepare_render_params({
+        "view": "x-", "orientation": FROM_PLUS_X, "compose_slicegraph": True,
+        "slicegraph_locked": True, "slicegraph_view": "x-",
+    })
+    fresh, _, _, _ = server._prepare_render_params({
+        "view": "x+", "orientation": FROM_PLUS_X, "compose_slicegraph": True,
+        "slicegraph_locked": True, "slicegraph_view": "x+",
+    })
+    assert (stale["view"], stale["slicegraph_view"]) == ("x+", "x+")
+    assert (fresh["view"], fresh["slicegraph_view"]) == ("x+", "x+")
+    assert server._build_quantized_render_key(stale, "m") == server._build_quantized_render_key(fresh, "m")
+
+
+def test_a_new_pages_slice_graph_on_the_other_x_side_is_left_alone():
+    params, _, _, _ = server._prepare_render_params({
+        "view": "x+", "orientation": FROM_PLUS_X, "slicegraph_locked": True, "slicegraph_view": "x-",
+    })
+    assert params["slicegraph_view"] == "x-"
+
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    monkeypatch.setattr(db_module, "DB_PATH", tmp_path / "usage.db")
+    db_module._local.__dict__.clear()
+    db_module._contacts_local.__dict__.clear()
+    db_module.init_db()
+    before = set(server.UPLOAD_DIR.iterdir())
+    with flask_app.test_client() as c:
+        yield c
+    for path in set(server.UPLOAD_DIR.iterdir()) - before:
+        path.unlink()
+    db_module._local.__dict__.clear()
+    db_module._contacts_local.__dict__.clear()
+
+
+@pytest.mark.parametrize("path", ["/render/preview", "/render/export-source"])
+@pytest.mark.parametrize("orientation,rendered", [
+    (FROM_PLUS_X, "x+"),          # an old page, corrected
+    ({"forward": [1, 0, 0]}, "x-"),  # incomplete basis: no orientation, the token is trusted
 ])
-def test_a_malformed_forward_vector_leaves_the_token_alone(orientation):
-    assert server._x_view_matching_forward("x-", orientation) == "x-"
+def test_each_endpoint_reads_an_old_page_the_same_way(client, monkeypatch, path, orientation, rendered):
+    asked = []
+    real = server.CADComparisonRenderer.render
+
+    def spy(self, params, *, screen_size=None):
+        asked.append(params["view"])
+        return real(self, params, screen_size=[60, 40])
+
+    monkeypatch.setattr(server.CADComparisonRenderer, "render", spy)
+    server.preview_payload_cache.clear()
+    response = client.post(path, data=json.dumps({"view": "x-", "orientation": orientation}),
+                           content_type="application/json")
+    assert response.status_code == 200, response.get_json()
+    assert asked and set(asked) == {rendered}
+
+
+@pytest.mark.parametrize("forward,side", [
+    ([1, 0, 0], 1), ([-1, 0, 0], -1), ((0.9999, 0.0, 0.0), 1),
+    ([2, 0, 0], 1),  # scaled, as the renderer normalises it
+    ([0, 0, 1], None),
+    ([0.5001, 0.5, 0.5], None),  # a diagonal, not an X view
+    ([True, False, False], None), ("100", None), ({"1": 0, "0": 0, "0.0": 0}, None),
+    (["1", 0, 0], None), ([float("nan"), 0, 0], None), ([float("inf"), 0, 0], None),
+    ([10**400, 0, 0], None), ([1e200, 0, 0], 1), ([1, 0, 0, 0], None), ([0, 0, 0], None), (None, None),
+])
+def test_only_a_vector_along_x_names_an_x_side(forward, side):
+    assert x_side(forward) == side

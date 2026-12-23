@@ -62,6 +62,7 @@ from .store import (
     _axis_render_value,
     idle_timeout_seconds,
 )
+from ..x_view import x_side
 from .version import app_version
 
 # ---------------------------------------------------------------------------
@@ -695,16 +696,22 @@ def view_conventions(store: StudyStore) -> dict[int, str]:
     return {session_id: "mixed" if len(found) > 1 else next(iter(found)) for session_id, found in sides.items()}
 
 
+def _stored_forward(raw: Any) -> Any:
+    """The forward vector of a stored orientation, or None when there is none."""
+    try:
+        data = json.loads(raw) if raw else None
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return data.get("forward") if isinstance(data, dict) else None
+
+
 def _x_view_side(row: sqlite3.Row, columns: set[str]) -> int | None:
-    """+1 when an X-view render looks from +X, -1 from -X, None when the row cannot
+    """1 when an X-view render looks from +X, -1 from -X, None when the row cannot
     say. Read from the forward vector, or from slice_side (cut_side in a database
     never migrated past #309) when there is no orientation."""
-    if row["orientation"] is not None:
-        try:
-            forward = tuple(round(float(value)) for value in json.loads(row["orientation"]).get("forward"))
-        except (TypeError, ValueError, AttributeError, OverflowError):
-            return None
-        return {(1, 0, 0): 1, (-1, 0, 0): -1}.get(forward)
+    forward = _stored_forward(row["orientation"])
+    if forward is not None:
+        return x_side(forward)
     if _axis_render_value(row, columns, "slice_axis") != "x":
         return None
     return {"right": 1, "left": -1}.get(_axis_render_value(row, columns, "slice_side"))

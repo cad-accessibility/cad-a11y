@@ -614,6 +614,28 @@ def test_x_view_naming_reads_a_closed_read_only_database_with_the_cut_names(stor
     assert [item["participant_code"] for item in items] == ["P-OLD"]
 
 
+@pytest.mark.parametrize("orientation", [
+    '{"forward": "100"}', '{"forward": {"1": 0, "0": 0, "0.0": 0}}', '{"forward": [true, false, false]}',
+    '{"forward": [0.5001, 0.5, 0.5]}', "[" * 50000 + "]" * 50000,
+])
+def test_a_malformed_stored_orientation_is_left_unclassified(store, orientation):
+    session_id = _session(store)
+    _render(store, session_id, view="x-")
+    store.connection().execute("UPDATE study_renders SET orientation = ?", (orientation,))
+    store.connection().commit()
+    assert export.x_view_namings(store) == {}
+    assert _finding(export.run_checks(store), "before_x_view_rename")["items"] == []
+
+
+@pytest.mark.parametrize("orientation", ["", "{}", "null"])
+def test_an_orientation_without_a_forward_vector_falls_back_to_the_slice_side(store, orientation):
+    session_id = _session(store)
+    _render(store, session_id, view="x-", slice_axis="x", slice_side="right")
+    store.connection().execute("UPDATE study_renders SET orientation = ?", (orientation,))
+    store.connection().commit()
+    assert export.x_view_namings(store) == {session_id: "before #268"}
+
+
 def test_data_all_with_the_new_x_naming_carries_no_caveat(store):
     session_id = _session(store)
     _seen_from(store, session_id, "x+", [1, 0, 0])

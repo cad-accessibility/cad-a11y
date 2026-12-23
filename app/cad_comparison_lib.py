@@ -275,6 +275,18 @@ class RenderResult:
         self.screen_size = screen_size
 
 
+# The view shown on the left beside each view in the side-by-side layout. The
+# viewer's panel labels (viewer.js getLegendAxisForSliceAxis) name the same pairs.
+SIDE_BY_SIDE_COMPANION = {
+    "x-": "z+",
+    "y+": "x-",
+    "z+": "y+",
+    "x+": "z-",
+    "y-": "x+",
+    "z-": "y-",
+}
+
+
 def _decimate_for_display(mesh):
     """Reduce face count to roughly what the display can resolve.
 
@@ -1648,15 +1660,7 @@ class CADComparisonRenderer:
             # In side-by-side mode, keep the current/selected axis on the RIGHT panel.
             # The left legend panel is chosen as a consistent companion view.
             view_cut = params.get("view", "x-")
-            legend_from_cut = {
-                "x-": "z+",
-                "y+": "x-",
-                "z+": "y+",
-                "x+": "z-",
-                "y-": "x+",
-                "z-": "y-",
-            }
-            view_legend = legend_from_cut.get(view_cut, "x-")
+            view_legend = SIDE_BY_SIDE_COMPANION.get(view_cut, "x-")
         else:
             if view_legend == "x-":
                 view_cut = "y+"
