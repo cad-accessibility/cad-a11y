@@ -822,6 +822,13 @@ button:focus-visible {
     text-decoration: none;
 }
 
+/* [hidden] is honoured explicitly: the inline-flex above otherwise overrides
+   the user-agent rule, and the feedback link would show empty until viewer.js
+   fills it in, or for good if the script never runs (#223). */
+.footer-link[hidden] {
+    display: none;
+}
+
 .footer-link:hover,
 .footer-link:focus {
     color: #333;
