@@ -146,7 +146,7 @@ station, for one), and `?tutorial=off` keeps it closed, and the question unasked
 A run in progress resumes without asking. Progress is kept in this browser's
 `localStorage` (`cadA11yTutorial`), never on the server. With analytics allowed, only coarse
 progress is recorded (loaded, lesson finished or skipped, exited, completed); never keys.
-"Loaded" counts only people who chose Yes, or who started it with `?tutorial=start`.
+On a first visit, "loaded" is recorded only when the person chooses Yes.
 
 The pieces:
 
