@@ -30,7 +30,7 @@
 // Where the tutorial starts by itself, where it is offered, and where Resume
 // makes sense. Rewiring a route means changing its row.
 //
-//   autostart  opens by itself, once per browser, on the first visit
+//   autostart  on the first visit, asks once whether to start (askFirst)
 //   offered    the Tutorial button and the shortcuts dialog's section show
 //   resume     Resume is offered (not on /demo, where nothing survives the tab)
 //
@@ -316,7 +316,6 @@ const CHECKS = {
         resumeBtn: $('tutorial-resume-btn'),
         menuGroups: $('tutorial-menu-groups'),
         startOverBtn: $('tutorial-start-over-btn'),
-        menuExitBtn: $('tutorial-menu-exit-btn'),
         dialogSection: $('tutorial-shortcuts-section'),
         dialogResumeBtn: $('tutorial-dialog-resume-btn'),
         dialogStartOverBtn: $('tutorial-dialog-start-over-btn'),
@@ -2582,11 +2581,32 @@ const CHECKS = {
             return;
         }
         if (mayAutostart) {
-            afterViewerReady(() => startAtLoad(record.status === 'in-progress' ? 'resume' : 'fresh'));
+            if (record.status === 'pending') afterViewerReady(askFirst);
+            else afterViewerReady(() => startAtLoad(record.status === 'in-progress' ? 'resume' : 'fresh'));
             return;
         }
         releaseFirstRender();
         if (route.autostart && record.status === 'completed') afterViewerReady(offerNewLessons);
+    }
+
+    /** The first time it would start by itself, it asks first (Dec 14 CAD
+     * meeting). Yes starts it as before. Any other answer leaves it in the
+     * Tutorial button, as "offered", which never starts by itself. With no
+     * answer, as when the tab closes, it stays "pending" and asks next visit. */
+    function askFirst() {
+        const asked = typeof window.offerTutorial === 'function' && window.offerTutorial((yes) => {
+            if (yes) {
+                startAtLoad('fresh');
+                return;
+            }
+            record.status = 'offered';
+            writeRecord();
+            releaseFirstRender();
+            if (typeof window.focusTopOfPage === 'function') window.focusTopOfPage();
+            // In the frame after focusTopOfPage's, so focus is at the top before this is said.
+            requestAnimationFrame(() => say('Tutorial skipped. You can open it any time from the Tutorial button.'));
+        });
+        if (!asked) startAtLoad('fresh');
     }
 
     /** Someone who finished hears once about lessons added since. */
@@ -2653,7 +2673,6 @@ const CHECKS = {
     el.skipLessonBtn.addEventListener('click', () => skipLesson({ focus: true }));
     el.lessonsBtn.addEventListener('click', () => openMenu({ focus: true }));
     el.exitBtn.addEventListener('click', exitTutorial);
-    el.menuExitBtn.addEventListener('click', exitTutorial);
     el.keyHelpBtn.addEventListener('click', () => setKeyHelp(!cadTutorial.keyHelpActive));
     el.keysBtn.addEventListener('click', () => {
         const open = el.keysHelp.hidden;

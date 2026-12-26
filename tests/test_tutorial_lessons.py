@@ -804,6 +804,11 @@ def test_first_step_says_what_the_tutorial_is_and_how_to_leave():
     assert "about an hour" in text and "in parts" in text
     assert "Exit tutorial" in text and "start where you left off" in text
     assert "Nothing you do here is recorded" not in text
+    # Exit sits right after the heading on every step (Dec 14 CAD meeting), and
+    # both versions say so.
+    for version in (text, welcome["sr"]):
+        assert "Exit tutorial" in version and "right after the heading" in version
+        assert "on every step" in version
 
 
 def test_the_end_of_the_tutorial_says_how_to_redo_it_and_what_follows():
@@ -1504,6 +1509,8 @@ CONTROLS_NOT_TAUGHT = {
     "session-consent-dialog",
     # A notice in a browser that can't connect, not a control to learn.
     "browser-support-dialog",
+    # The first-visit question, asked before the tutorial starts.
+    "tutorial-offer-dialog",
     "settings-axis-letters",
     # M, which lesson 8 teaches, does the same.
     "settings-origin-marker",
