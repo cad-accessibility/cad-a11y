@@ -33,6 +33,9 @@ from src.converter.single_view_stl import (
     get_single_view,
     project_vertices,
 )
+from src.converter.render_low_res import raised_ink_mask
+from app import ruler as scale_ruler
+from app.model_units import MM_PER_UNIT
 from src.converter.juxtaposition_view_stl import get_juxtaposition_view
 from src.converter.superposition_view_stl import get_superposition_view
 from src.converter.side_by_side_view import get_side_view
@@ -234,12 +237,16 @@ class RenderResult:
 
     __slots__ = ("image", "camera_center", "framing_bounds", "view_axis",
                  "cut_depth", "render_mode", "zoom_level", "screen_size",
-                 "object_out_of_frame", "pan_guidance_directions", "origin_display")
+                 "object_out_of_frame", "pan_guidance_directions", "origin_display", "ruler")
 
     def __init__(self, image, *, camera_center, framing_bounds, view_axis,
                  cut_depth, render_mode, zoom_level, screen_size,
-                 object_out_of_frame, pan_guidance_directions, origin_display=None):
+                 object_out_of_frame, pan_guidance_directions, origin_display=None,
+                 ruler=None):
         self.image = image
+        # Echoed to the client when it asked for the scale ruler (#265): what was
+        # drawn, or why nothing was. None when it did not ask.
+        self.ruler = ruler
         # Echoed to the client, which stores it per view + orientation.
         self.camera_center = camera_center
         # Echoed to the client, for "," and "." (#235 review): where the model's
@@ -382,6 +389,8 @@ class CADComparisonRenderer:
         self.model_scale = 1.0
         self.model_offset = 0.0
         self.raw_bbox = None
+        # The unit the model's own coordinates are in; the server sets it (#234).
+        self.model_units = None
         self.longest_3d_dim = 0.0
         self.view_limits = None
         self.view_default_camera_center = []
@@ -1483,6 +1492,7 @@ class CADComparisonRenderer:
             object_out_of_frame=inner.object_out_of_frame,
             pan_guidance_directions=inner.pan_guidance_directions,
             origin_display=origin,
+            ruler=inner.ruler,
         )
 
     def origin_display_fraction(self, right_axis, up_axis, limits):
@@ -1568,6 +1578,49 @@ class CADComparisonRenderer:
             pins = [(centre + d, bar_y) for d in range(-1, 2)] + [(centre, stem_y)]
         for pin_col, pin_row in pins:
             self._raise_pin(img_array, pin_col, pin_row, drawable_size)
+
+    def _overlay_scale_ruler(self, img_array, params, limits, drawable_size, marker_args):
+        """The scale ruler (#265): a line of 10 to 15 pins and a braille label of
+        what it stands for, in the corner of the frame that hides least of the
+        model. Returns what the client is told: what was drawn, or why not.
+
+        Called before the cursor is composed, so the corner never depends on where
+        the cursor is. Which pins are the model's is read from a copy of the
+        frame that already has the origin marker on it, as raised_ink_mask reads
+        it for the display; the patch is blanked before it is drawn."""
+        units = getattr(self, "model_units", None)
+        if units not in MM_PER_UNIT:
+            return {"status": "unit_unknown"}
+        unit = "in" if params.get("ruler_unit") == "in" else "mm"
+        width, height = int(drawable_size[0]), int(drawable_size[1])
+        model_scale = getattr(self, "model_scale", 0.0)
+        if width <= 0 or height <= 0 or not model_scale > 0:
+            return {"status": "no_room"}
+        mm_per_dot = (limits[0][1] - limits[0][0]) / width / model_scale * MM_PER_UNIT[units]
+        found = scale_ruler.choose_ruler(mm_per_dot, unit)
+        if found is None:
+            return {"status": "no_room"}
+
+        frame = img_array.copy()
+        marker = None
+        if marker_args is not None:
+            self._overlay_origin_marker(frame, *marker_args)
+            blank = np.full_like(img_array, 255)
+            self._overlay_origin_marker(blank, *marker_args)
+            marker = raised_ink_mask(blank[:height, :width, 0].astype(np.uint8, copy=False))
+        raised = raised_ink_mask(frame[:height, :width, 0].astype(np.uint8, copy=False))
+        placed = scale_ruler.choose_corner(raised, found.inner_width, marker)
+        if placed is None:
+            return {"status": "no_room"}
+        corner, covers_model = placed
+
+        self._clear_box(img_array, *scale_ruler.patch_box(corner, found.inner_width, width, height))
+        x, y = scale_ruler.inner_origin(corner, found.inner_width, width, height)
+        for column in range(found.dots):
+            self._raise_pin(img_array, x + column, y, drawable_size)
+        for index, dots in enumerate(scale_ruler.label_cells(found.pin_text)):
+            self._draw_braille_cell(img_array, x + 3 * index, y + scale_ruler.LABEL_ROW, dots)
+        return {"status": "shown", **found.as_dict(), "corner": corner, "covers_model": covers_model}
 
     def render(self, params, *, screen_size=None):
         """
@@ -1908,6 +1961,28 @@ class CADComparisonRenderer:
             img_array[y0:y1, -1, :] = [0,0,0,255]
             img_array[-1, x0:x1, :] = [0,0,0,255]
 
+        # The slice graph and the origin marker are worked out here, ahead of the
+        # cursor, because the ruler is drawn before the cursor and keeps clear of
+        # the marker (#265).
+        if "compose_scrollbar" in params.keys():
+            compose_slice_graph = params["compose_slicegraph"]
+        else:
+            compose_slice_graph = False
+        show_origin_marker = bool(params.get("show_origin_marker", False))
+        right_axis, up_axis, _ = _get_view_basis(
+            view_name, orientation_basis=params.get("orientation"))
+        marker_shown = comparison_mode == "single" and not compose_slice_graph
+
+        ruler_report = None
+        if params.get("show_ruler"):
+            if marker_shown:
+                ruler_report = self._overlay_scale_ruler(
+                    img_array, params, imposed_zoom_ax_limits, render_screen_size,
+                    (right_axis, up_axis, imposed_zoom_ax_limits, render_screen_size)
+                    if show_origin_marker else None)
+            else:
+                ruler_report = {"status": "other_layout"}
+
         if compose_cursor:
             if cursor_state == "none":
                 pass
@@ -1981,10 +2056,6 @@ class CADComparisonRenderer:
             for direction in pan_guidance_directions:
                 self._draw_pan_guidance_arrow(img_array, render_screen_size, direction)
 
-        if "compose_scrollbar" in params.keys():
-            compose_slice_graph = params["compose_slicegraph"]
-        else:
-            compose_slice_graph = False
         if compose_slice_graph:
             # Optionally use an anchored slice graph location while the user explores.
             slice_graph_locked = bool(params.get("slicegraph_locked", False))
@@ -2083,11 +2154,7 @@ class CADComparisonRenderer:
         # worked out for that view marked or not, since "," and "." read it out
         # (#235 review). The edge letters and the view label are drawn by
         # _render_in_label_strips, in strips of their own, never here.
-        show_origin_marker = bool(params.get("show_origin_marker", False))
         origin_display = None
-        right_axis, up_axis, _ = _get_view_basis(
-            view_name, orientation_basis=params.get("orientation"))
-        marker_shown = comparison_mode == "single" and not compose_slice_graph
         if marker_shown:
             origin_display = self.origin_display_fraction(right_axis, up_axis, imposed_zoom_ax_limits)
 
@@ -2107,6 +2174,7 @@ class CADComparisonRenderer:
             object_out_of_frame=object_out_of_frame,
             pan_guidance_directions=list(pan_guidance_directions),
             origin_display=origin_display,
+            ruler=ruler_report,
         )
 
 # Convenience function for simple usage
