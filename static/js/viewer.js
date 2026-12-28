@@ -1265,8 +1265,7 @@ viewerState.showViewInfoBox = true;
 viewerState.showOriginMarker = false;
 // The render mode M found showing, to go back to when the marker is turned off.
 viewerState.renderModeBeforeOriginMarker = null;
-// The scale ruler (#265) starts off and is not kept between visits, like the origin
-// marker: Q and its Settings checkbox turn it on and off, in either mode.
+// The scale ruler (#265) starts off and is not kept between visits, like the origin marker.
 viewerState.showRuler = false;
 // The unit the ruler and the slice distance are given in: 'mm' or 'in' (Settings).
 viewerState.units = 'mm';
@@ -1662,12 +1661,10 @@ function rulerValueWords(ruler) {
     return `${ruler.value_text} ${word}`;
 }
 
-/** "10mm", "0.75in": the short form for braille. */
 function rulerValueShort(ruler) {
     return `${ruler.value_text}${ruler.unit}`;
 }
 
-/** What turning the ruler on says once the render that carries it has answered. */
 function rulerOnMessage(ruler) {
     if (ruler.status !== 'shown') {
         const why = RULER_NOT_DRAWN[ruler.status];
@@ -1679,7 +1676,6 @@ function rulerOnMessage(ruler) {
     };
 }
 
-/** What "." says of the ruler as it is now. */
 function rulerStatusPhrase(ruler) {
     if (ruler.status !== 'shown') {
         const why = RULER_NOT_DRAWN[ruler.status];
@@ -1721,11 +1717,12 @@ function rulerChange(before, after) {
 }
 
 /** The braille for a ruler message that follows another: on its line when it
- * fits the 20 cells, so "Zoom 40%" is not lost, and under it when not. */
+ * fits the 20 cells, so "Zoom 40%" is not lost, and under it when not. The
+ * ruler's own last message is out of date by now, so it is not kept. */
 function rulerBrailleLines(first, tail) {
-    const joined = first ? `${first}, ${tail}` : tail;
-    if (joined.length <= 20) return [joined];
-    return first ? [first, tail] : [tail];
+    if (!first || first.startsWith('Ruler')) return [tail];
+    const joined = `${first}, ${tail}`;
+    return joined.length <= 20 ? [joined] : [first, tail];
 }
 
 /** The last ruler the server drew for the model on show; never another model's. */
@@ -1755,14 +1752,12 @@ function sayRuler(speech, braille, alert) {
     send();
 }
 
-/** Drop any ruler message that has not been said yet. */
 function clearRulerChange() {
     clearTimeout(rulerSettleTimer);
     rulerSettleTimer = null;
     rulerWaiting = null;
 }
 
-/** Say what changed since the ruler was last said, from the latest render. */
 function sayRulerChange() {
     rulerSettleTimer = null;
     const now = currentRuler();
@@ -4570,7 +4565,6 @@ if (settingsOriginMarkerCheckbox) {
         if (this.checked !== viewerState.showOriginMarker) toggleOriginMarker();
     });
 }
-// The same as Q.
 if (settingsRulerCheckbox) {
     settingsRulerCheckbox.addEventListener('change', function() {
         if (this.checked !== viewerState.showRuler) toggleScaleRuler();

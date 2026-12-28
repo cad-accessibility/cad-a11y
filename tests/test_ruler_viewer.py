@@ -193,6 +193,13 @@ def test_the_braille_line_keeps_the_message_that_caused_it_first():
     assert _phrase('rulerBrailleLines("12345678901234", "Ruler 5mm")') == ["12345678901234", "Ruler 5mm"]
 
 
+@needs_node
+def test_a_ruler_message_never_follows_an_older_ruler_value():
+    """Turned on, then given in inches: nothing was said in between, so the line
+    before it is the ruler's own old value."""
+    assert _phrase('rulerBrailleLines("Ruler 10mm", "Ruler 0.4in")') == ["Ruler 0.4in"]
+
+
 # --- Q, the checkbox and the render request ------------------------------------------------------
 
 

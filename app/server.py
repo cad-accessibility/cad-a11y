@@ -2720,7 +2720,7 @@ def render_export_source():
         merged_params.update(params)
         merged_params["view"] = str(merged_params.get("view", "")).lower()
         merged_params["print_view"] = False
-        merged_params["show_ruler"] = False  # same reason as _make_hifi_preview
+        merged_params["show_ruler"] = False
         # The client names the model on this request too. It used to be ignored,
         # so an export handed back whatever model the server-wide value happened
         # to hold: you could export somebody else's model.
