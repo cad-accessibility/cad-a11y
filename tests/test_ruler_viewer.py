@@ -253,7 +253,7 @@ def test_a_units_choice_in_settings_like_the_axis_mode():
 
 def test_the_distance_word_checkbox_no_longer_says_mm_only():
     html = _html()
-    label = re.search(r'<label class="checkbox-label" for="settings-distance-unit">(.*?)</label>', html, re.S)
+    label = re.search(r'<label class="checkbox-label" for="settings-distance-unit">(.*?)</label>', html, re.DOTALL)
     assert "mm" not in re.sub(r"<[^>]+>", "", label.group(1))
 
 

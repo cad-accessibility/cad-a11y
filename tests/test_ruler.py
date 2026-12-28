@@ -11,9 +11,12 @@ from decimal import Decimal
 
 import numpy as np
 import pytest
+import trimesh
 
+import app.cad_comparison_lib as cad_lib
 from app import ruler
 from app.model_units import MM_PER_UNIT
+from app.server import _build_preview_payload_cache_key, _build_quantized_render_key
 
 LADDER = [Decimal(text) for text in ("1", "1.5", "2", "3", "4", "5", "7.5")]
 
@@ -181,11 +184,6 @@ def test_a_frame_too_small_for_the_patch_has_no_corner():
 
 
 # --- The ruler drawn by the renderer -----------------------------------------------------
-
-import trimesh  # noqa: E402
-
-import app.cad_comparison_lib as cad_lib  # noqa: E402
-from app.server import _build_preview_payload_cache_key, _build_quantized_render_key  # noqa: E402
 
 GRID = (96, 40)
 PLATE_MM = (40.0, 30.0)
@@ -416,7 +414,7 @@ def test_the_scrollbars_and_their_spacer_are_never_drawn_over(plate):
     assert result.ruler["status"] == "shown"
     assert np.array_equal(result.image[-2:, :], plain.image[-2:, :])
     assert np.array_equal(result.image[:, -2:], plain.image[:, -2:])
-    x, y, _, _ = _patch(result.ruler, (GRID[0] - 2, GRID[1] - 2))
+    _x, y, _, _ = _patch(result.ruler, (GRID[0] - 2, GRID[1] - 2))
     assert y == GRID[1] - 2 - ruler.INNER_ROWS
 
 
