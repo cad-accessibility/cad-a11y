@@ -722,6 +722,7 @@ def _record_render(
         resolve_step=lambda current: _current_step(runtime, current),
         only_if_active=True,
         **_axis_fields(params),
+        **_slice_coordinate_fields(params),
     )
 
 
@@ -750,6 +751,18 @@ def _axis_fields(params: dict[str, Any]) -> dict[str, Any]:
         "slice_axis": pick("slice_axis", {"x", "y", "z"}),
         "slice_side": pick("slice_side", {"above", "below", "front", "back", "right", "left"}),
         "slice_percent": number("slice_percent"),
+    }
+
+
+def _slice_coordinate_fields(params: dict[str, Any]) -> dict[str, Any]:
+    """Where the slice was in millimetres from the model's origin (#264). The
+    server puts these in the params from the model it rendered, overwriting
+    anything the viewer sent; blank when the model's unit is not known (#234)."""
+    value = params.get("slice_value")
+    valid = not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+    return {
+        "slice_value": float(value) if valid else None,
+        "slice_units": "mm" if params.get("slice_units") == "mm" else None,
     }
 
 

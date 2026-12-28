@@ -202,7 +202,11 @@ CREATE TABLE IF NOT EXISTS study_renders (
     axis_mode        TEXT,
     slice_axis       TEXT,
     slice_side       TEXT,
-    slice_percent    REAL
+    slice_percent    REAL,
+    -- The same place in millimetres from the model's origin, and its unit (#264),
+    -- for a model whose unit is known (#234). Blank otherwise.
+    slice_value      REAL,
+    slice_units      TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_study_renders_session ON study_renders(study_session_id, seq);
 
@@ -220,6 +224,8 @@ AXIS_RENDER_COLUMNS = (
     ("slice_axis", "TEXT"),
     ("slice_side", "TEXT"),
     ("slice_percent", "REAL"),
+    ("slice_value", "REAL"),
+    ("slice_units", "TEXT"),
 )
 
 # What the slice columns were called before the slice wording replaced "cut". A
@@ -507,6 +513,10 @@ LONG_EXPORT_COLUMNS: tuple[str, ...] = (
     # reads "z" for both. Blank on anything that is not a key, and on keys
     # recorded before it was.
     "key_shift",
+    # Where the slice was in millimetres from the origin, for a model whose unit
+    # is known (#264, #234). Blank otherwise, and before they were recorded.
+    "slice_value",
+    "slice_units",
 )
 
 
@@ -1382,6 +1392,8 @@ class StudyStore:
         slice_axis: str | None = None,
         slice_side: str | None = None,
         slice_percent: float | None = None,
+        slice_value: float | None = None,
+        slice_units: str | None = None,
         resolve_step: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None,
         only_if_active: bool = False,
     ) -> int | None:
@@ -1419,9 +1431,10 @@ class StudyStore:
                        (study_session_id, participant_id, participant_code, seq, part_id,
                         step_id, step_index, model, view, render_mode, layout_mode, depth,
                         zoom, input_source, cache_hit, orientation, created_at, elapsed_ms,
-                        step_elapsed_ms, axis_mode, slice_axis, slice_side, slice_percent)
+                        step_elapsed_ms, axis_mode, slice_axis, slice_side, slice_percent,
+                         slice_value, slice_units)
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                               ?, ?, ?, ?)""",
+                               ?, ?, ?, ?, ?, ?)""",
                     (
                         study_session_id,
                         participant_id,
@@ -1446,6 +1459,8 @@ class StudyStore:
                         slice_axis,
                         slice_side,
                         None if slice_percent is None else float(slice_percent),
+                        None if slice_value is None else float(slice_value),
+                        slice_units,
                     ),
                 )
                 conn.commit()
@@ -1479,6 +1494,8 @@ class StudyStore:
                         "slice_axis": slice_axis,
                         "slice_side": slice_side,
                         "slice_percent": slice_percent,
+                        "slice_value": slice_value,
+                        "slice_units": slice_units,
                     },
                     "event_data": {"input_source": input_source, "cache_hit": bool(cache_hit)},
                 },
