@@ -369,6 +369,8 @@ async function sendStateToServer() {
             compose_slicegraph: viewerState.composeSliceGraph,
             show_view_info_box: viewerState.showViewInfoBox,
             show_origin_marker: viewerState.showOriginMarker,
+            show_ruler: viewerState.showRuler,
+            ruler_unit: viewerState.units,
             show_axis_letters: viewerState.showAxisLetters,
             output_device: getEffectiveOutputDevice(),
             slicegraph_locked: viewerState.sliceGraphLocked,
@@ -468,6 +470,7 @@ async function sendStateToServer() {
                 updateBoundingBox(data.bbox);
             }
             rememberSliceExtent(data);
+            noteRuler(data, attemptSerial === renderStateSerial);
             // Where the model's origin is on this frame, which "," and "." read.
             if (data.image_base64) setOriginDisplay(data.origin_display);
             if (data.model_list) {
@@ -585,6 +588,7 @@ async function sendStateToServer() {
             // use. Connection state is managed exclusively by the health poll below so that
             // only sustained, confirmed outages interrupt the user.
             console.warn('Render request failed:', error.message);
+            sayRulerWaitsForServer();
             // A pending move-object press waits for this response to know
             // whether the object stayed in frame -- if the request
             // itself failed, that never arrives, so say so rather than
@@ -716,6 +720,7 @@ let lastModelListSignature = '';  // prevents redundant dropdown rebuilds
 viewerState.currentBBoxDimensionsText = '';
 let lastAnnouncementMessage = '';
 let lastAnnouncedParameterKey = null;
+let lastAnnouncementFirstLine = '';
 let pendingInputSource = 'keyboard'; // consumed once per sendStateToServer call
 let modelLoadAnnouncement = null;
 let modelLoadAnnouncementSeq = 0;
@@ -1084,7 +1089,7 @@ function applyRelativeRotation(rotationName, emit = announceAlert) {
     // the request they send already carries the re-derived depth.
     const depthChanged = syncSliceDepthFromPlanes();
     const depthMessage = depthChanged
-        ? `depth ${viewerState.currentSliceDepth}%${sliceDistanceText(viewerState.currentSliceDepth)}`
+        ? `depth ${viewerState.currentSliceDepth}%${sliceDistanceText(viewerState.currentSliceDepth, true)}`
         : "";
     const viewChanged = updateView(orientationViewFromDepth(viewerState.orientationDepth), false,
                                    { syncOrientation: false });
@@ -1194,17 +1199,29 @@ function sliceCoordinate(depthPercent) {
     return low + planePositionFromDepth(depthPercent, sign) * (high - low);
 }
 
-/** "12mm", "minus 3.5mm", or "12" with the unit turned off. A word, not a sign:
- * pilot participants could not read the sign glyphs on the display. */
-function distanceText(mm) {
-    const rounded = Math.round(mm * 10) / 10;
-    return `${rounded < 0 ? 'minus ' : ''}${Math.abs(rounded)}${viewerState.sayDistanceUnit ? 'mm' : ''}`;
+/** "12mm", "minus 3.5mm", or "12" with the unit turned off, in the unit chosen
+ * in Settings: millimetres at one decimal, inches at two. A word, not a sign:
+ * pilot participants could not read the sign glyphs on the display. Spoken, an
+ * inch is a word: "0.47 inches", "1 inch"; written, as on the display and the
+ * status bar, it is "0.47in". */
+function distanceText(mm, spoken = false) {
+    const inches = viewerState.units === 'in';
+    const rounded = inches ? Math.round(mm / 25.4 * 100) / 100 : Math.round(mm * 10) / 10;
+    const size = `${rounded < 0 ? 'minus ' : ''}${Math.abs(rounded)}`;
+    if (!viewerState.sayDistanceUnit) return size;
+    if (!inches) return `${size}mm`;
+    return spoken ? `${size} ${Math.abs(rounded) === 1 ? 'inch' : 'inches'}` : `${size}in`;
+}
+
+/** A spoken distance as the braille display writes it: "0.47 inches" is "0.47in". */
+function brailleSpelling(text) {
+    return String(text).replace(/(\d) inch(?:es)?\b/g, '$1in');
 }
 
 /** ", 12mm" to follow a depth percentage, or nothing when there is no distance to give. */
-function sliceDistanceText(depthPercent) {
+function sliceDistanceText(depthPercent, spoken = false) {
     const mm = sliceCoordinate(depthPercent);
-    return mm === null ? '' : `, ${distanceText(mm)}`;
+    return mm === null ? '' : `, ${distanceText(mm, spoken)}`;
 }
 
 // Re-derive viewerState.currentSliceDepth from the persisted planes after the active axis
@@ -1235,6 +1252,7 @@ const SETTINGS_AXIS_LETTERS_KEY = 'settingsAxisLetters';
 const SETTINGS_VIEW_INFO_BOX_KEY = 'settingsViewInfoBox';
 const SETTINGS_SINGLE_KEY_SHORTCUTS_KEY = 'settingsSingleKeyShortcuts';
 const SETTINGS_DISTANCE_UNIT_KEY = 'settingsDistanceUnit';
+const SETTINGS_UNITS_KEY = 'settingsUnitsInches';
 
 // Settings that shape what the pins draw, on unless turned off: the view label
 // (the "view info box" setting) and the axis letters at the display edges, both
@@ -1247,6 +1265,11 @@ viewerState.showViewInfoBox = true;
 viewerState.showOriginMarker = false;
 // The render mode M found showing, to go back to when the marker is turned off.
 viewerState.renderModeBeforeOriginMarker = null;
+// The scale ruler (#265) starts off and is not kept between visits, like the origin
+// marker: Q and its Settings checkbox turn it on and off, in either mode.
+viewerState.showRuler = false;
+// The unit the ruler and the slice distance are given in: 'mm' or 'in' (Settings).
+viewerState.units = 'mm';
 viewerState.singleKeyShortcuts = true;
 // "Depth 40%, 12mm", or "Depth 40%, 12" with the unit word turned off (#264).
 viewerState.sayDistanceUnit = true;
@@ -1511,9 +1534,9 @@ function announceWhereAmI(emit = announceAlert) {
     const mm = sliceCoordinate(viewerState.currentSliceDepth);
     if (mm !== null) {
         const axis = activeSliceAxis().axis.toUpperCase();
-        const coordinate = distanceText(mm);
+        const coordinate = distanceText(mm, true);
         speech.push(`Slice at ${axis} ${coordinate}.`);
-        braille.push(`${axis} ${coordinate}`);
+        braille.push(`${axis} ${distanceText(mm)}`);
     } else if (viewerState.showSliceDistance && currentSliceExtent()) {
         speech.push('Slice distance: unit unknown.');
         braille.push('Slice unit unknown');
@@ -1522,6 +1545,14 @@ function announceWhereAmI(emit = announceAlert) {
     if (origin) {
         speech.push(`Origin: ${origin.short}.`);
         braille.push(`Origin: ${origin.pair}`);
+    }
+    const ruler = currentRuler();
+    if (viewerState.showRuler && ruler) {
+        const phrase = rulerStatusPhrase(ruler);
+        speech.push(phrase.speech);
+        braille.push(...phrase.braille);
+        clearRulerChange();
+        viewerState.rulerSaid = ruler;
     }
     const render = renderModeLabel();
     const zoom = Number(viewerState.currentZoom).toFixed(1);
@@ -1587,6 +1618,222 @@ function toggleOriginMarker(emit = announceAlert) {
     emit(speech.join(' '), { braille });
 }
 
+// ---------------------------------------------------------------------------
+// The scale ruler (#265): Q draws a short line on the display with a braille label
+// for the real distance it stands for at this zoom. The server chooses the value
+// and the corner; this says them, once, when they change.
+// ---------------------------------------------------------------------------
+
+// A held zoom key renders again and again; the ruler's change is said once, this
+// long after the last of them.
+const RULER_SETTLE_MS = 600;
+// Why no ruler is drawn: said on turning it on, and when it later stops or starts being drawn.
+const RULER_NOT_DRAWN = {
+    unit_unknown: {
+        on: "Ruler on, but this model's unit is not known, so no ruler is drawn.",
+        changed: "Ruler not drawn: this model's unit is not known.",
+        braille: 'Ruler: unit unknown',
+    },
+    other_layout: {
+        on: 'Ruler on. It is drawn in the Single layout, without the slice graph.',
+        changed: 'Ruler not drawn in this layout.',
+        braille: 'Ruler: Single only',
+    },
+    no_room: {
+        on: 'Ruler on, but there is no room on this display.',
+        changed: 'Ruler not drawn: no room on this display.',
+        braille: 'Ruler: no room',
+    },
+};
+let rulerSettleTimer = null;
+// A message held back while a dialog is open, or until the server first answers.
+let rulerWaiting = null;
+viewerState.rulerOnPending = false;
+viewerState.rulerOfflineSaid = false;
+// The last ruler this window was told, with the model it was drawn for, and the
+// last one said aloud.
+viewerState.lastRuler = null;
+viewerState.rulerSaid = null;
+
+/** "10 millimetres", "1 inch", "0.75 inches": singular only for exactly one. */
+function rulerValueWords(ruler) {
+    const one = ruler.value_text === '1';
+    const word = ruler.unit === 'in' ? (one ? 'inch' : 'inches') : (one ? 'millimetre' : 'millimetres');
+    return `${ruler.value_text} ${word}`;
+}
+
+/** "10mm", "0.75in": the short form for braille. */
+function rulerValueShort(ruler) {
+    return `${ruler.value_text}${ruler.unit}`;
+}
+
+/** What turning the ruler on says once the render that carries it has answered. */
+function rulerOnMessage(ruler) {
+    if (ruler.status !== 'shown') {
+        const why = RULER_NOT_DRAWN[ruler.status];
+        return { speech: why ? why.on : 'Ruler on.', braille: ['Ruler on', why ? why.braille : ''] };
+    }
+    return {
+        speech: `Ruler on, ${rulerValueWords(ruler)}, ${ruler.corner}.${ruler.covers_model ? ' It covers part of the model.' : ''}`,
+        braille: [`Ruler ${rulerValueShort(ruler)}`, ruler.corner],
+    };
+}
+
+/** What "." says of the ruler as it is now. */
+function rulerStatusPhrase(ruler) {
+    if (ruler.status !== 'shown') {
+        const why = RULER_NOT_DRAWN[ruler.status];
+        return { speech: why ? why.changed : 'Ruler not drawn.', braille: [why ? why.braille : 'Ruler not drawn'] };
+    }
+    return {
+        speech: `Ruler: ${rulerValueWords(ruler)}, ${ruler.corner}.${ruler.covers_model ? ' It covers part of the model.' : ''}`,
+        braille: [`Ruler ${rulerValueShort(ruler)}`, ruler.corner],
+    };
+}
+
+/** What a later render says of the ruler, or null when nothing needs saying:
+ * only what changed, and nothing for the ruler leaving the model alone again. */
+function rulerChange(before, after) {
+    if (!before || !after) return null;
+    if (after.status !== 'shown') {
+        const why = RULER_NOT_DRAWN[after.status];
+        return before.status === after.status || !why ? null : { speech: why.changed, braille: why.braille };
+    }
+    const parts = [];
+    const tail = [];
+    const back = before.status !== 'shown';
+    if (back || before.value_text !== after.value_text || before.unit !== after.unit) {
+        parts.push(rulerValueWords(after));
+        tail.push(rulerValueShort(after));
+    }
+    if (back || before.corner !== after.corner) {
+        parts.push(after.corner);
+        tail.push(after.corner);
+    }
+    const covers = after.covers_model && (back || !before.covers_model);
+    if (!parts.length) {
+        return covers ? { speech: 'Ruler covers part of the model.', braille: 'Ruler covers model' } : null;
+    }
+    return {
+        speech: `Ruler: ${parts.join(', ')}.${covers ? ' Covers part of the model.' : ''}`,
+        braille: `Ruler ${tail.join(', ')}`,
+    };
+}
+
+/** The braille for a ruler message that follows another: on its line when it
+ * fits the 20 cells, so "Zoom 40%" is not lost, and under it when not. */
+function rulerBrailleLines(first, tail) {
+    const joined = first ? `${first}, ${tail}` : tail;
+    if (joined.length <= 20) return [joined];
+    return first ? [first, tail] : [tail];
+}
+
+/** The last ruler the server drew for the model on show; never another model's. */
+function currentRuler() {
+    return viewerState.lastRuler && viewerState.lastRuler.model === shownModel() ? viewerState.lastRuler.ruler : null;
+}
+
+/** Say a ruler message, now or when the dialog open over the page has closed. On
+ * and Off interrupt; a change waits its turn, and leaves the zoom and depth
+ * repeat phrasing as it found it. */
+function sayRuler(speech, braille, alert) {
+    const send = () => {
+        if (alert) {
+            announceAlert(speech, { braille });
+            return;
+        }
+        const key = lastAnnouncedParameterKey;
+        const first = lastAnnouncementFirstLine;
+        announce(speech, { braille });
+        lastAnnouncedParameterKey = key;
+        lastAnnouncementFirstLine = first;
+    };
+    if (document.querySelector('dialog[open]')) {
+        rulerWaiting = send;
+        return;
+    }
+    send();
+}
+
+/** Drop any ruler message that has not been said yet. */
+function clearRulerChange() {
+    clearTimeout(rulerSettleTimer);
+    rulerSettleTimer = null;
+    rulerWaiting = null;
+}
+
+/** Say what changed since the ruler was last said, from the latest render. */
+function sayRulerChange() {
+    rulerSettleTimer = null;
+    const now = currentRuler();
+    if (!viewerState.showRuler || !now) return;
+    const change = rulerChange(viewerState.rulerSaid, now);
+    viewerState.rulerSaid = now;
+    if (change) sayRuler(change.speech, rulerBrailleLines(lastAnnouncementFirstLine, change.braille), false);
+}
+
+/** A render has answered. Used only when it is the newest one sent and the ruler
+ * is still on: a frame that was already stale, or asked for before the ruler was
+ * turned off, must not speak. */
+function noteRuler(data, current) {
+    if (!current || !viewerState.showRuler || !data.ruler) return;
+    viewerState.lastRuler = { model: data.model, ruler: data.ruler };
+    if (viewerState.rulerOnPending) {
+        viewerState.rulerOnPending = false;
+        viewerState.rulerSaid = data.ruler;
+        const on = rulerOnMessage(data.ruler);
+        sayRuler(on.speech, on.braille, true);
+        return;
+    }
+    clearTimeout(rulerSettleTimer);
+    rulerSettleTimer = setTimeout(sayRulerChange, RULER_SETTLE_MS);
+}
+
+/** Turning it on with no server to answer, or a render that failed. */
+function sayRulerWaitsForServer() {
+    if (!viewerState.showRuler || !viewerState.rulerOnPending || viewerState.rulerOfflineSaid) return;
+    viewerState.rulerOfflineSaid = true;
+    sayRuler('Ruler on. It is drawn when the server answers.', null, true);
+}
+
+/** "Q": the scale ruler, on or off. Off says so at once; on says its value and
+ * corner once the render that draws it has answered. */
+function toggleScaleRuler() {
+    const on = !viewerState.showRuler;
+    viewerState.showRuler = on;
+    if (settingsRulerCheckbox) settingsRulerCheckbox.checked = on;
+    clearRulerChange();
+    viewerState.rulerSaid = null;
+    viewerState.rulerOnPending = on;
+    viewerState.rulerOfflineSaid = false;
+    if (!on) {
+        viewerState.lastRuler = null;
+        sayRuler('Ruler off.', null, true);
+        sendStateToServer();
+        return;
+    }
+    if (serverConnected === false) sayRulerWaitsForServer();
+    sendStateToServer();
+}
+
+/** The Units setting: the ruler and the slice distance both follow it. */
+function setUnits(units) {
+    viewerState.units = units === 'in' ? 'in' : 'mm';
+    persistSetting(SETTINGS_UNITS_KEY, viewerState.units === 'in');
+    unitsRadios().forEach((radio) => { radio.checked = radio.value === viewerState.units; });
+    refreshDepthControls();
+    refreshStatusBar();
+    if (viewerState.showRuler) sendStateToServer();
+}
+
+// A dialog has closed: say what a ruler change was holding back while it was open.
+document.addEventListener('close', () => {
+    if (!rulerWaiting || document.querySelector('dialog[open]')) return;
+    const send = rulerWaiting;
+    rulerWaiting = null;
+    send();
+}, true);
+
 /** The name of the model on display, for "." and the status bar: the study's
  * neutral label in study mode, the model list's wording when the list has this
  * model selected ("mug (your upload)"), and otherwise the name being rendered.
@@ -1631,7 +1878,7 @@ function refreshDepthControls() {
     if (sliceSlider) {
         sliceSlider.value = depth;
         sliceSlider.setAttribute('aria-valuenow', String(depth));
-        sliceSlider.setAttribute('aria-valuetext', `${depth} percent depth` + distance);
+        sliceSlider.setAttribute('aria-valuetext', `${depth} percent depth` + sliceDistanceText(depth, true));
     }
     if (slicePercentage) slicePercentage.textContent = `${viewerState.currentSliceDepth}%`;
     if (sliceHeading) sliceHeading.textContent = 'Depth';
@@ -1669,6 +1916,8 @@ const xyzShortcutsSection = document.getElementById('xyz-shortcuts-section');
 const axisModeRadios = () => document.querySelectorAll('input[name="axis-mode"]');
 const settingsAxisLettersCheckbox = document.getElementById('settings-axis-letters');
 const settingsOriginMarkerCheckbox = document.getElementById('settings-origin-marker');
+const settingsRulerCheckbox = document.getElementById('settings-ruler');
+const unitsRadios = () => document.querySelectorAll('input[name="units"]');
 const settingsSingleKeyCheckbox = document.getElementById('settings-single-key-shortcuts');
 const settingsDistanceUnitCheckbox = document.getElementById('settings-distance-unit');
 const zoomInput = document.getElementById('zoom-input');
@@ -1801,7 +2050,7 @@ function announceDepthValue(depthValue, previousDepth = null, emit = announceAle
     const to = clampDepth(depthValue);
     if (to === null) return;
     const mm = sliceCoordinate(to);
-    const distance = mm === null ? '' : `, ${distanceText(mm)}`;
+    const distance = mm === null ? '' : `, ${distanceText(mm, true)}`;
     // One braille line: each line is its own part of the text line, and the
     // paging keeps "minus" with its number when the line is too short for both.
     announceParameterValue("depth", `Depth ${to}%${distance}`, `${to}%${distance}`, emit);
@@ -1824,9 +2073,12 @@ function announceParameterValue(parameterKey, firstText, repeatText, emit = anno
     const useFirst = normalizedKey === '' || normalizedKey !== lastAnnouncedParameterKey;
     const message = useFirst ? String(firstText) : String(repeatText);
 
+    // The braille line writes an inch as "in", where speech says the word.
+    const written = brailleSpelling(message);
+    const emitted = written === message ? options : { ...options, braille: [written] };
     // emit() clears lastAnnouncedParameterKey; re-establish this parameter's key
     // afterwards so a run of the SAME parameter still drops to the arrow.
-    emit(message, options);
+    emit(message, emitted);
     if (normalizedKey) {
         lastAnnouncedParameterKey = normalizedKey;
     }
@@ -3742,6 +3994,9 @@ function emitAnnouncement(message, politeness, braille = null) {
     // announcement re-establishes its own key immediately after this returns
     // (see announceParameterValue), so its own repeat behaviour is unaffected.
     lastAnnouncedParameterKey = null;
+    // The first braille line, for a message that follows this one on the same text line.
+    const lines = brailleLines(braille);
+    lastAnnouncementFirstLine = lines ? lines[0] : normalizedMessage;
 
     // Always refresh the status bar so it reflects the latest state.
     refreshStatusBar();
@@ -4315,6 +4570,17 @@ if (settingsOriginMarkerCheckbox) {
         if (this.checked !== viewerState.showOriginMarker) toggleOriginMarker();
     });
 }
+// The same as Q.
+if (settingsRulerCheckbox) {
+    settingsRulerCheckbox.addEventListener('change', function() {
+        if (this.checked !== viewerState.showRuler) toggleScaleRuler();
+    });
+}
+unitsRadios().forEach((radio) => {
+    radio.addEventListener('change', function() {
+        if (this.checked) setUnits(this.value);
+    });
+});
 if (settingsSingleKeyCheckbox) {
     settingsSingleKeyCheckbox.addEventListener('change', function() {
         viewerState.singleKeyShortcuts = this.checked;
@@ -4345,6 +4611,8 @@ function initializeAxisSettings() {
     viewerState.showViewInfoBox = read(SETTINGS_VIEW_INFO_BOX_KEY) !== '0';
     viewerState.singleKeyShortcuts = read(SETTINGS_SINGLE_KEY_SHORTCUTS_KEY) !== '0';
     viewerState.sayDistanceUnit = read(SETTINGS_DISTANCE_UNIT_KEY) !== '0';
+    viewerState.units = read(SETTINGS_UNITS_KEY) === '1' ? 'in' : 'mm';
+    unitsRadios().forEach((radio) => { radio.checked = radio.value === viewerState.units; });
     if (settingsDistanceUnitCheckbox) settingsDistanceUnitCheckbox.checked = viewerState.sayDistanceUnit;
     if (settingsAxisLettersCheckbox) settingsAxisLettersCheckbox.checked = viewerState.showAxisLetters;
     if (showViewInfoBoxCheckbox) showViewInfoBoxCheckbox.checked = viewerState.showViewInfoBox;
@@ -4561,6 +4829,11 @@ document.addEventListener('keydown', function(e) {
         case 'm':
             e.preventDefault();
             toggleOriginMarker();
+            break;
+
+        case 'q':
+            e.preventDefault();
+            toggleScaleRuler();
             break;
 
         // The depth keys, the same in both modes (#235 review): Up and Page Up go

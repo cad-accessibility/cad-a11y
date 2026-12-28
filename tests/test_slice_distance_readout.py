@@ -55,7 +55,7 @@ def test_the_distance_is_signed_in_words_with_at_most_one_decimal():
     text = _function("distanceText")
     assert "Math.round(mm * 10) / 10" in text
     assert "'minus '" in text
-    assert "viewerState.sayDistanceUnit ? 'mm' : ''" in text
+    assert "if (!viewerState.sayDistanceUnit) return size;" in text
 
 
 def test_every_depth_readout_says_the_distance_after_the_percentage():
@@ -67,7 +67,7 @@ def test_every_depth_readout_says_the_distance_after_the_percentage():
     # The label names the slider, so the distance stays in its value only.
     assert "slicePercentage.textContent = `${viewerState.currentSliceDepth}%`;" in controls
     assert "sbDepth.textContent += sliceDistanceText(viewerState.currentSliceDepth);" in _function("refreshStatusBar")
-    assert "sliceDistanceText(viewerState.currentSliceDepth)" in _function("applyRelativeRotation")
+    assert "sliceDistanceText(viewerState.currentSliceDepth, true)" in _function("applyRelativeRotation")
 
 
 def test_where_am_i_says_the_slice_coordinate_or_that_the_unit_is_unknown():

@@ -1246,6 +1246,7 @@ KEY_EFFECTS = {
     "where_am_i": "announceWhereAmI()",
     "origin": "announceOrigin()",
     "origin_mark": "toggleOriginMarker()",
+    "ruler": "toggleScaleRuler()",
     "reset": "resetOrientationZoomAndDepth()",
     "fit": "fitCurrentViewToDevice()",
     "render_mode": "queueRenderModeStep()",
@@ -1472,8 +1473,8 @@ def test_device_keys_name_the_key_each_button_does_the_work_of():
 # Coverage: everything the viewer offers is taught somewhere
 # ---------------------------------------------------------------------------
 
-# Every viewer shortcut and the lesson that teaches it. q and e are in
-# supportedShortcuts but do nothing. A shortcut added to the viewer fails
+# Every viewer shortcut and the lesson that teaches it. e is in
+# supportedShortcuts but does nothing. A shortcut added to the viewer fails
 # test_every_viewer_shortcut_is_taught until it has a row here and a lesson.
 KEY_COVERAGE = {
     ".": "before_you_start",
@@ -1483,14 +1484,14 @@ KEY_COVERAGE = {
     "r": "render_modes",
     "2": "zoom_and_move", "3": "zoom_and_move", "4": "zoom_and_move", "5": "zoom_and_move",
     "w": "zoom_and_move", "a": "zoom_and_move", "s": "zoom_and_move", "d": "zoom_and_move",
-    "x": "axes", "y": "axes", "z": "axes", ",": "axes", "m": "axes",
+    "x": "axes", "y": "axes", "z": "axes", ",": "axes", "m": "axes", "q": "axes",
     "u": "axes", "o": "axes", "i": "axes", "k": "axes", "j": "axes", "l": "axes",
     "t": "layout_and_graph", "g": "layout_and_graph", "v": "layout_and_graph",
     "[": "layout_and_graph", "]": "layout_and_graph",
     "f": "reset_and_fit",
     "h": "help_and_settings", "?": "help_and_settings", "escape": "help_and_settings",
 }
-KEYS_THAT_DO_NOTHING = {"q", "e"}
+KEYS_THAT_DO_NOTHING = {"e"}
 
 # Controls no lesson names one by one (#245 review). About only says who makes
 # the viewer. The first lesson says the page below the tutorial has a section
@@ -1508,6 +1509,11 @@ CONTROLS_NOT_TAUGHT = {
     "settings-distance-unit",
     # M, which lesson 8 teaches, does the same.
     "settings-origin-marker",
+    # Q, which lesson 8 names after M, does the same, and Units only changes what
+    # the ruler and the slice distance are given in.
+    "settings-ruler",
+    "units-mm",
+    "units-in",
     "output-device-dotpad",
     "output-device-monarch",
     "settings-enable-debug-panel",
@@ -1615,7 +1621,7 @@ def test_every_viewer_shortcut_is_taught():
 
 
 def test_the_keys_that_do_nothing_still_do_nothing():
-    """If q or e ever gets a case in the switch, it needs a lesson."""
+    """If e ever gets a case in the switch, it needs a lesson."""
     cases = _switch_cases()
     assert KEYS_THAT_DO_NOTHING <= _supported_shortcuts()
     assert not KEYS_THAT_DO_NOTHING & set(cases)
