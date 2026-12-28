@@ -320,6 +320,7 @@ async function sendStateToServer() {
         // When the polling loop has already confirmed the server is down,
         // skip active render requests until we detect a reconnection.
         if (serverConnected === false) {
+            sayRulerWaitsForServer();
             return;
         }
 
@@ -1804,7 +1805,6 @@ function toggleScaleRuler() {
     viewerState.rulerNoServer = null;
     viewerState.rulerOwed = on ? 'on' : 'off';
     if (!on) speakRuler();
-    else if (serverConnected === false) sayRulerWaitsForServer();
     sendStateToServer();
 }
 

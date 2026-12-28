@@ -284,7 +284,9 @@ const document = {querySelector: () => dialog ? {} : null, addEventListener: (_,
 const setTimeout = (f) => { timer = f; return 1; }, clearTimeout = () => { timer = null; };
 const shownModel = () => model, unitsRadios = () => [], persistSetting = () => {}, SETTINGS_UNITS_KEY = '';
 const refreshDepthControls = () => {}, refreshStatusBar = () => {};
-const sendStateToServer = () => { renderStateSerial += 1; };
+// Offline this is the viewer's own send, which returns before it asks for anything.
+let previewRequestTimer = null;
+const sendStateToServer = () => { if (serverConnected === false) viewerSend(); else renderStateSerial += 1; };
 const emit = (how) => (message, options) => {
     said.push([how, message, (options && options.braille) || null]);
     lastAnnouncedParameterKey = null; lastAnnouncementFirstLine = message;
@@ -302,7 +304,8 @@ viewerState.showRuler = false;
 def _play(steps: str):
     js = _js()
     section = js[js.index("const RULER_SETTLE_MS"):js.index("/** The name of the model on display")]
-    return _run(f"{PAGE}\n{section}\n{steps}", "said")
+    send = "async " + _source_of("sendStateToServer").replace("sendStateToServer", "viewerSend", 1)
+    return _run(f"{PAGE}\n{send}\n{section}\n{steps}", "said")
 
 
 @needs_node
@@ -386,11 +389,24 @@ def test_off_from_settings_is_said_when_it_closes_and_once():
 @needs_node
 def test_with_no_server_to_draw_it_on_says_so_once_and_the_value_follows():
     assert _play("""
-        serverConnected = false; toggleScaleRuler(); sayRulerWaitsForServer();
+        serverConnected = false; toggleScaleRuler(); sendStateToServer();
         serverConnected = true; sendStateToServer(); answer(mm('10'));
     """) == [
         ["alert", "Ruler on. It is drawn when the server answers.", None],
         ["alert", "Ruler on, 10 millimetres, bottom left.", ["Ruler 10mm", "bottom left"]],
+    ]
+
+
+@needs_node
+def test_a_unit_chosen_in_settings_after_the_server_went_still_says_the_ruler_is_on():
+    assert _play("""
+        dialog = true; toggleScaleRuler(); answer(mm('50'));
+        serverConnected = false; setUnits('in'); setUnits('mm'); close();
+        dialog = true; close();
+        serverConnected = true; sendStateToServer(); answer(mm('50'));
+    """) == [
+        ["alert", "Ruler on. It is drawn when the server answers.", None],
+        ["alert", "Ruler on, 50 millimetres, bottom left.", ["Ruler 50mm", "bottom left"]],
     ]
 
 
