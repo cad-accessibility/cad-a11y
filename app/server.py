@@ -1112,7 +1112,11 @@ def _make_hifi_preview(
     the renderer's default screen size, which meant that with a DotPad attached
     the tactile preview reported the device while this one silently kept showing
     the 96x40 default (#52).
+
+    Never carries the scale ruler (#265): its value is chosen for the tactile
+    grid's pin size, and at 800 pixels the ladder would pick another.
     """
+    params = {**params, "show_ruler": False}
     grid = _target_grid(params)
     if grid is None:
         grid = DEFAULT_SCREEN_SIZE
@@ -1322,7 +1326,7 @@ def _prepare_render_params(data: dict[str, Any] | None) -> tuple[dict[str, Any],
                "camera_center",
                "world_camera_center",
                "compose_scrollbar", "compose_cursor", "cursor_col", "cursor_row", "cursor_state", "compose_slicegraph", "show_view_info_box",
-               "show_origin_marker", "show_axis_letters",
+               "show_origin_marker", "show_axis_letters", "show_ruler", "ruler_unit",
                "output_device", "slicegraph_locked", "slicegraph_view", "slicegraph_depth", "slicegraph_mode",
                "shape", "superpositionMode",
                # The frame is drawn at this size, so two requests that differ only
@@ -1368,6 +1372,10 @@ def _build_quantized_render_key(params: dict[str, Any], model_stem: str) -> str:
         # XYZ mode's marks, drawn onto the image for the same reason.
         "show_origin_marker": bool(params.get("show_origin_marker", False)),
         "show_axis_letters": bool(params.get("show_axis_letters", False)),
+        # The scale ruler (#265) is drawn onto the image too, and its unit
+        # changes what it says.
+        "show_ruler": bool(params.get("show_ruler", False)),
+        "ruler_unit": "in" if params.get("ruler_unit") == "in" else "mm",
         # Decides whether the response carries monarch_cells_hex, so a cached
         # answer made for another device arrived without the cells the Monarch
         # needs. Narrower than it looks, since target_grid usually differs too,
@@ -1422,6 +1430,8 @@ def _build_preview_payload_cache_key(
         "show_view_info_box",
         "show_origin_marker",
         "show_axis_letters",
+        "show_ruler",
+        "ruler_unit",
         "slicegraph_locked",
         "slicegraph_view",
         "slicegraph_depth",
@@ -1581,6 +1591,9 @@ def _render_response(params: dict[str, Any], *, source: str) -> dict[str, Any]:
     # (#235 review). Absent when the layout has no single view to place it in.
     if render_result.origin_display is not None:
         response["origin_display"] = [float(value) for value in render_result.origin_display]
+    # What the scale ruler drew, or why not (#265); only for a request that asked.
+    if render_result.ruler is not None:
+        response["ruler"] = render_result.ruler
     # Only meaningful for a request that actually asked for the slice graph:
     # slicegraph_ready otherwise carries whatever a previous request left it at,
     # which would misreport for one that wasn't building a graph. The render just
@@ -2707,6 +2720,7 @@ def render_export_source():
         merged_params.update(params)
         merged_params["view"] = str(merged_params.get("view", "")).lower()
         merged_params["print_view"] = False
+        merged_params["show_ruler"] = False
         # The client names the model on this request too. It used to be ignored,
         # so an export handed back whatever model the server-wide value happened
         # to hold: you could export somebody else's model.

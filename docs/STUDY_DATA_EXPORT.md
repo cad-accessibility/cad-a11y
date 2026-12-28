@@ -102,6 +102,7 @@ the mode each of its models loads in.
 | `x`, `y`, `z` | XYZ mode: slice along that axis, from the right, the front or above; the same key again, from the other side (see `slice_side`). In Turn mode: nothing but a message saying so |
 | `,` | where the origin is, in both modes (XYZ names its coordinate on the axis) |
 | `m` | toggle the origin mark on the display; turning it on switches to Outline, and off goes back |
+| `q` | toggle the scale ruler on the display, in both axis modes |
 | `2`, `3` | zoom out, zoom in |
 | `4`, `5` | zoom out, zoom in, fine |
 | `w`, `a`, `s`, `d` | pan up, left, down, right |

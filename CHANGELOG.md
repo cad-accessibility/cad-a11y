@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 *   Uploads are deleted after 30 days and are refused once the server's quota is full. Print exports are off unless `CAD_A11Y_PRINT_EXPORT=1`.
 *   The braille log no longer records the caller's address or browser.
 
+#### Added
+*   Q draws a scale ruler on the display: a line of 10 to 15 pins with a braille label, such as "10mm" or ".75in", saying what real distance it stands for at the current zoom. It sits in the first free bottom or top right corner, is drawn in the Single layout for a model whose unit is known, and starts off. Settings has a checkbox that does what Q does.
+*   Settings has a Units choice, millimetres or inches. The ruler and the slice's distance from the origin both follow it.
+
 #### Changed
 *   A study's CSV export calls the slice columns `slice_axis`, `slice_side` and `slice_percent`, which were `cut_axis`, `cut_side` and `cut_percent`. An analysis script that reads them by name needs the new names; a CSV already exported keeps the old ones. A study database with the old names is renamed on start-up, and a closed study's, which opens read-only, still exports its values under the new names.
 

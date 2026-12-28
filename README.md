@@ -106,6 +106,20 @@ side: its bar runs along the edge, and its stem indicates the
 direction to the origin. If the origin is outside two sides
 at once, a square of four pins is drawn in that corner.
 
+Q toggles a scale ruler on the display, in either mode. It is a line of 10 to 15
+pins with a braille label under it, such as "10mm" or ".75in", saying what real
+distance the line stands for at the current zoom. The value is the largest of 1,
+1.5, 2, 3, 4, 5 and 7.5 times a power of ten that fits, so the line is always
+true to its label to the nearest pin, and it changes as you zoom. It sits in the
+first of the bottom left, bottom right and top right corners that has no part of
+the model in it, with a blank pin round it, and never in the top left, which is
+the view label's; if every corner is taken it blanks the bottom left and says it
+covers part of the model. It is drawn only in the Single layout without the slice
+graph, and only for a model whose unit is known (see the unit chosen at upload).
+The ruler starts off and is not kept between visits. Settings has a checkbox that
+does what Q does, and a Units choice, millimetres or inches, which the ruler and
+the slice's distance from the origin both follow.
+
 Axis labels on the pins, the letters at the display edges and the view label in
 the top left corner, are x, y and z in computer braille. The edge letters sit in
 strips of their own, hard against the edges, and the model is drawn in the area

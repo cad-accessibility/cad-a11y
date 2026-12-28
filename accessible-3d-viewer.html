@@ -747,6 +747,7 @@
             <li><kbd>.</kbd> Where am I: the view, the depth, the origin, render, zoom and model</li>
             <li><kbd>,</kbd> Where the model's origin is on the display, across from the left edge and up from the bottom</li>
             <li><kbd>M</kbd> Toggle the origin mark on the display. Turning it on switches to Outline; turning it off goes back to the render mode you had</li>
+            <li><kbd>Q</kbd> Toggle the scale ruler: a line on the display with a braille label saying what real distance it stands for at this zoom, in the unit chosen in Settings</li>
         </ul>
 
         <h3>Slice Graph</h3>
@@ -886,11 +887,31 @@
                 <input type="checkbox" id="settings-origin-marker">
                 Origin mark on the display, the same as the M key
             </label>
+            <label class="checkbox-label" for="settings-ruler">
+                <input type="checkbox" id="settings-ruler">
+                Scale ruler on the display, the same as the Q key
+            </label>
             <label class="checkbox-label" for="settings-distance-unit">
                 <input type="checkbox" id="settings-distance-unit" checked>
-                Add "mm" after the slice's distance from the origin
+                Say the unit after the slice's distance from the origin
             </label>
         </div>
+
+        <h3>Units</h3>
+        <fieldset>
+            <legend class="sr-only">Units</legend>
+            <label>
+                <input type="radio" name="units" id="units-mm" value="mm" checked>
+                Millimetres
+            </label>
+            <label>
+                <input type="radio" name="units" id="units-in" value="in">
+                Inches
+            </label>
+        </fieldset>
+        <p class="help-text">
+            The scale ruler and the slice's distance from the origin are given in this unit.
+        </p>
 
         <h3>Keyboard</h3>
         <div class="button-group settings-checkbox-group">

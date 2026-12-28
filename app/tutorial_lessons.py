@@ -155,6 +155,8 @@ KEYS: dict[str, dict[str, Any]] = {
     "origin": _k("Comma", ",", "says where the model's origin is on the display"),
     "origin_mark": _k("M", "m", "marks the origin on the display, or takes the mark away. Turning it on "
                       "switches to Outline"),
+    "ruler": _k("Q", "q", "turns the scale ruler on or off: a short line on the display with a braille label "
+                "saying what real distance it stands for at this zoom"),
     "reset": _k("0", "0", "resets the view to square, the slice plane to 50%, the zoom to 0 and "
                 "the model to the centre"),
     "fit": _k("F", "f", "fits the current slice to the display", dotpad="braille f"),
@@ -1006,7 +1008,8 @@ LESSONS: list[dict[str, Any]] = [
                 braille="Press M again",
                 check=_key("m"),
                 key_only=True,
-                done="The mark is off. Press {key:origin_mark} whenever you want to find the origin again.",
+                done="The mark is off. Press {key:origin_mark} whenever you want to find the origin again. "
+                     "Press {key:ruler} to draw a scale ruler, a line with a braille label saying how long it is.",
                 on_fail="That was a different key. Press {key:origin_mark}.",
                 hints=(
                     "The mark stays on until you take it away.",
