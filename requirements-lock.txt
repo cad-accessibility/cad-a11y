@@ -18,7 +18,7 @@
 bleak==3.0.2
 blinker==1.9.0
 cascadio==0.1.1
-certifi==2026.7.22
+certifi==2026.11.20
 charset_normalizer==3.5.1
 click==8.5.0
 dbus-fast==5.0.22
@@ -41,6 +41,7 @@ shapely==2.1.2
 tifffile==2026.9.20
 trimesh==5.1.0
 urllib3==2.8.0
+waitress==3.0.2
 werkzeug==3.1.9
 
 # Optional, installed on its own so that a failure does not stop the build

@@ -92,9 +92,10 @@ from flask import (
     stream_with_context,
 )
 
+from .. import limits, sse
 from . import export, protocol, registry, tokens
 from .registry import StudyRuntime
-from .store import idle_timeout_seconds, now
+from .store import LEGACY_AXIS_RENDER_COLUMNS, idle_timeout_seconds, now
 from .version import app_version
 
 logger = logging.getLogger(__name__)
@@ -731,21 +732,25 @@ def _axis_fields(params: dict[str, Any]) -> dict[str, Any]:
     else is left blank rather than stored: a column is only worth grouping on if
     its values are the ones the viewer can actually send."""
 
+    # A viewer page loaded before the rename still sends the cut_* names.
+    def raw(key: str) -> Any:
+        return params.get(key, params.get(LEGACY_AXIS_RENDER_COLUMNS.get(key, key)))
+
     def pick(key: str, allowed: set[str]) -> str | None:
-        value = params.get(key)
+        value = raw(key)
         return value if isinstance(value, str) and value in allowed else None
 
     def number(key: str) -> float | None:
-        value = params.get(key)
+        value = raw(key)
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             return None
         return float(value) if math.isfinite(value) else None
 
     return {
         "axis_mode": pick("axis_mode", {"turn", "xyz"}),
-        "cut_axis": pick("cut_axis", {"x", "y", "z"}),
-        "cut_side": pick("cut_side", {"above", "below", "front", "back", "right", "left"}),
-        "cut_percent": number("cut_percent"),
+        "slice_axis": pick("slice_axis", {"x", "y", "z"}),
+        "slice_side": pick("slice_side", {"above", "below", "front", "back", "right", "left"}),
+        "slice_percent": number("slice_percent"),
     }
 
 
@@ -753,11 +758,11 @@ def _slice_coordinate_fields(params: dict[str, Any]) -> dict[str, Any]:
     """Where the slice was in millimetres from the model's origin (#264). The
     server puts these in the params from the model it rendered, overwriting
     anything the viewer sent; blank when the model's unit is not known (#234)."""
-    value = params.get("cut_value")
+    value = params.get("slice_value")
     valid = not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
     return {
-        "cut_value": float(value) if valid else None,
-        "cut_units": "mm" if params.get("cut_units") == "mm" else None,
+        "slice_value": float(value) if valid else None,
+        "slice_units": "mm" if params.get("slice_units") == "mm" else None,
     }
 
 
@@ -1475,6 +1480,15 @@ def _stream(runtime: StudyRuntime, role: str, session: dict[str, Any] | None) ->
     participant's page.
     """
     session_id = int(session["id"]) if session else None
+    client = limits.client_key(request)
+    # The panel is signed in, so it takes no slot: nobody without the token can
+    # fill the way to it.
+    slots = limits.STUDY_STREAMS if role == "participant" else None
+    if slots and not slots.take(client):
+        return jsonify({"status": "error", "message": "Too many open streams."}), 503
+
+    # Read now: the generator runs after this returns.
+    environ = request.environ
 
     def generate():
         client_queue: _queue_module.Queue[str] = _queue_module.Queue(maxsize=32)
@@ -1488,25 +1502,23 @@ def _stream(runtime: StudyRuntime, role: str, session: dict[str, Any] | None) ->
                 else _participant_state(runtime, session)
             )
             yield f"data: {json.dumps(initial)}\n\n"
-            while True:
-                try:
-                    yield client_queue.get(timeout=25)
-                except _queue_module.Empty:
-                    yield ": heartbeat\n\n"  # keep the connection alive through proxies
+            yield from sse.messages(client_queue, environ)
         finally:
             with runtime.subscribers_lock:
                 if subscriber in runtime.subscribers:
                     runtime.subscribers.remove(subscriber)
 
-    return Response(
+    response = Response(
         stream_with_context(generate()),
         mimetype="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
             "X-Accel-Buffering": "no",
-            "Connection": "keep-alive",
         },
     )
+    if slots:
+        response.call_on_close(lambda: slots.give_back(client))
+    return response
 
 
 @studies_bp.route("/studies/<slug>/stream", methods=["GET"])

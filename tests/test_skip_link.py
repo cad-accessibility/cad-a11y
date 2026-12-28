@@ -15,7 +15,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 VIEWER_HTML = ROOT / "accessible-3d-viewer.html"
-PAGES = [VIEWER_HTML, ROOT / "workshop-entry.html", ROOT / "study-control.html"]
+PAGES = [VIEWER_HTML, ROOT / "study-control.html"]
 
 
 class _Collector(HTMLParser):

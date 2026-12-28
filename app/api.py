@@ -6,9 +6,9 @@ on purpose: a tool has to be able to integrate by reading it alone. A test
 checks it against the routing table, so a route cannot be added without being
 described, or described without existing.
 
-Nothing is in it yet. Tools still send models to /ingest, and #236 moves that
-here as a proper API, with keys, limits and models that belong to someone. What
-this sets now is the address and the one shape every error takes.
+Nothing is in it yet. The old /ingest route is gone, and #236 brings tools'
+uploads back here as a proper API, with keys, limits and models that belong to
+someone. What this sets now is the address and the one shape every error takes.
 
 The viewer's own routes (/render, /get_data, /events and the rest) are not part
 of it and are not described anywhere public. They are not a contract and change

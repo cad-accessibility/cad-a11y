@@ -64,6 +64,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from ..db import close_local_connection
+
 _DDL = """
 -- One row per participant, ever.
 --
@@ -198,13 +200,13 @@ CREATE TABLE IF NOT EXISTS study_renders (
     -- sliced along, the side it was seen from, and how far along the object from its
     -- lowest coordinate. Blank for renders recorded before these existed.
     axis_mode        TEXT,
-    cut_axis         TEXT,
-    cut_side         TEXT,
-    cut_percent      REAL,
+    slice_axis       TEXT,
+    slice_side       TEXT,
+    slice_percent    REAL,
     -- The same place in millimetres from the model's origin, and its unit (#264),
     -- for a model whose unit is known (#234). Blank otherwise.
-    cut_value        REAL,
-    cut_units        TEXT
+    slice_value      REAL,
+    slice_units      TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_study_renders_session ON study_renders(study_session_id, seq);
 
@@ -219,12 +221,29 @@ CREATE INDEX IF NOT EXISTS idx_study_renders_session ON study_renders(study_sess
 # database that predates them.
 AXIS_RENDER_COLUMNS = (
     ("axis_mode", "TEXT"),
-    ("cut_axis", "TEXT"),
-    ("cut_side", "TEXT"),
-    ("cut_percent", "REAL"),
-    ("cut_value", "REAL"),
-    ("cut_units", "TEXT"),
+    ("slice_axis", "TEXT"),
+    ("slice_side", "TEXT"),
+    ("slice_percent", "REAL"),
+    ("slice_value", "REAL"),
+    ("slice_units", "TEXT"),
 )
+
+# What the slice columns were called before the slice wording replaced "cut". A
+# writable database is renamed by _migrate; a closed study's opens read-only and
+# never is, so reads fall back to these names.
+LEGACY_AXIS_RENDER_COLUMNS = {"slice_axis": "cut_axis", "slice_side": "cut_side", "slice_percent": "cut_percent"}
+
+
+def _axis_render_value(row: sqlite3.Row, columns: set[str], name: str) -> Any:
+    """`name` from a study_renders row. Falls back to its old cut_* name when the
+    new column is missing, as in a closed study that was never migrated, or
+    blank on this row, as in a database that has both. None when neither holds
+    a value."""
+    value = row[name] if name in columns else None
+    legacy = LEGACY_AXIS_RENDER_COLUMNS.get(name)
+    if value is None and legacy in columns:
+        value = row[legacy]
+    return value
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
@@ -329,6 +348,23 @@ def _migrate(conn: sqlite3.Connection) -> None:
 
     # --- study_renders: the axis mode and the slice (#185) ----------------------
     render_columns = {row["name"] for row in conn.execute("PRAGMA table_info(study_renders)")}
+    # These were first called cut_axis, cut_side and cut_percent. Renaming keeps
+    # the values already recorded under the old names. A database that somehow
+    # has both gets the old values copied into the new column wherever it is
+    # blank, so no row loses them; the old column stays, unread except as that
+    # fallback in _axis_render_value.
+    for new_name, old_name in LEGACY_AXIS_RENDER_COLUMNS.items():
+        if old_name not in render_columns:
+            continue
+        if new_name not in render_columns:
+            conn.execute(f"ALTER TABLE study_renders RENAME COLUMN {old_name} TO {new_name}")
+            render_columns.discard(old_name)
+            render_columns.add(new_name)
+        else:
+            conn.execute(
+                f"UPDATE study_renders SET {new_name} = {old_name} "
+                f"WHERE {new_name} IS NULL AND {old_name} IS NOT NULL"
+            )
     for name, kind in AXIS_RENDER_COLUMNS:
         if render_columns and name not in render_columns:
             conn.execute(f"ALTER TABLE study_renders ADD COLUMN {name} {kind}")
@@ -470,17 +506,17 @@ LONG_EXPORT_COLUMNS: tuple[str, ...] = (
     # Appended rather than placed beside `view`, so a script reading columns by
     # position keeps working. Blank for sessions recorded before #185.
     "axis_mode",
-    "cut_axis",
-    "cut_side",
-    "cut_percent",
+    "slice_axis",
+    "slice_side",
+    "slice_percent",
     # Whether Shift was held: Shift+Z is Z seen from the other side, and `key`
     # reads "z" for both. Blank on anything that is not a key, and on keys
     # recorded before it was.
     "key_shift",
     # Where the slice was in millimetres from the origin, for a model whose unit
     # is known (#264, #234). Blank otherwise, and before they were recorded.
-    "cut_value",
-    "cut_units",
+    "slice_value",
+    "slice_units",
 )
 
 
@@ -622,6 +658,9 @@ class StudyStore:
             "last_error": None,
         }
 
+    def close_thread_connection(self) -> None:
+        """Close this thread's connection, as db.close_thread_connections does."""
+        close_local_connection(self._local)
 
     def _get_conn(self) -> sqlite3.Connection:
         """Return this thread's connection, reopening when self.db_path changes (tests)."""
@@ -1350,11 +1389,11 @@ class StudyStore:
         step_id: str | None = None,
         step_index: int | None = None,
         axis_mode: str | None = None,
-        cut_axis: str | None = None,
-        cut_side: str | None = None,
-        cut_percent: float | None = None,
-        cut_value: float | None = None,
-        cut_units: str | None = None,
+        slice_axis: str | None = None,
+        slice_side: str | None = None,
+        slice_percent: float | None = None,
+        slice_value: float | None = None,
+        slice_units: str | None = None,
         resolve_step: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None,
         only_if_active: bool = False,
     ) -> int | None:
@@ -1392,8 +1431,8 @@ class StudyStore:
                        (study_session_id, participant_id, participant_code, seq, part_id,
                         step_id, step_index, model, view, render_mode, layout_mode, depth,
                         zoom, input_source, cache_hit, orientation, created_at, elapsed_ms,
-                        step_elapsed_ms, axis_mode, cut_axis, cut_side, cut_percent,
-                        cut_value, cut_units)
+                        step_elapsed_ms, axis_mode, slice_axis, slice_side, slice_percent,
+                         slice_value, slice_units)
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                                ?, ?, ?, ?, ?, ?)""",
                     (
@@ -1417,11 +1456,11 @@ class StudyStore:
                         elapsed,
                         step_elapsed,
                         axis_mode,
-                        cut_axis,
-                        cut_side,
-                        None if cut_percent is None else float(cut_percent),
-                        None if cut_value is None else float(cut_value),
-                        cut_units,
+                        slice_axis,
+                        slice_side,
+                        None if slice_percent is None else float(slice_percent),
+                        None if slice_value is None else float(slice_value),
+                        slice_units,
                     ),
                 )
                 conn.commit()
@@ -1452,11 +1491,11 @@ class StudyStore:
                         "zoom": zoom,
                         "orientation": orientation,
                         "axis_mode": axis_mode,
-                        "cut_axis": cut_axis,
-                        "cut_side": cut_side,
-                        "cut_percent": cut_percent,
-                        "cut_value": cut_value,
-                        "cut_units": cut_units,
+                        "slice_axis": slice_axis,
+                        "slice_side": slice_side,
+                        "slice_percent": slice_percent,
+                        "slice_value": slice_value,
+                        "slice_units": slice_units,
                     },
                     "event_data": {"input_source": input_source, "cache_hit": bool(cache_hit)},
                 },
@@ -1617,7 +1656,7 @@ class StudyStore:
                     "orientation_z": angle_z,
                     "orientation_basis": row["orientation"],
                     **{
-                        name: row[name] if name in render_columns else None
+                        name: _axis_render_value(row, render_columns, name)
                         for name, _ in AXIS_RENDER_COLUMNS
                     },
                 }

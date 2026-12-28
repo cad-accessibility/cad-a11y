@@ -44,35 +44,35 @@ GitLab CI: deploy_research_prod fires -> production server updated
 
 ## Credentials used by the automated mirror
 
-The `mirror-to-gitlab.yml` GitHub Actions workflow authenticates to GitLab using a **project access token**
-called `github-actions-mirror`. SSH is not used because the UW CS GitLab server blocks authentication
+The `mirror-to-gitlab.yml` GitHub Actions workflow authenticates to GitLab using a GitLab **project access token**.
+SSH is not used because the UW CS GitLab server blocks authentication
 from GitHub Actions runner IPs (Azure data-center ranges) on port 22.
 
 The credential chain:
 
-1. **Project access token created on GitLab** — a project-scoped token with `write_repository` access
-   was created at `GitLab repo > Settings > Access Tokens` under the name `github-actions-mirror`
-   (current token ID: `10330`, expires: 2027-06-23).
-   It can push to this repository and nothing else.
+1. **Project access token created on GitLab**: a project-scoped token with `write_repository` access,
+   created at `GitLab repo > Settings > Access Tokens`. It can push to this repository and nothing else.
+   Project access tokens expire, so it has to be rotated before its expiry date.
 
-2. **Token stored as a GitHub Actions secret** — the token value is stored in the GitHub repository
+2. **Token stored as a GitHub Actions secret**: the token value is stored in the GitHub repository
    at `Settings > Secrets and variables > Actions` under the name `GITLAB_HTTPS_TOKEN`.
    GitHub encrypts it at rest. It is only injected into GitHub Actions runner environments and is never
    printed in logs.
 
-3. **Workflow uses the token at runtime** — when `mirror-to-gitlab.yml` runs, it pushes via HTTPS:
+3. **Workflow uses the token at runtime**: when `mirror-to-gitlab.yml` runs, it reads the token from the
+   step's environment and pushes via HTTPS to this URL, without saving it as a git remote:
    ```
    https://oauth2:<GITLAB_HTTPS_TOKEN>@gitlab.cs.washington.edu/make4all/cad-a11y.git
    ```
-   The runner is ephemeral; all credentials are gone when the job finishes.
+   The checkout doesn't keep GitHub's token, and the runner is ephemeral: all credentials are gone when the
+   job finishes.
 
 This is a **service-account credential** not tied to any individual person's GitLab account.
 Individual maintainers use their own personal SSH keys for manual deployments (see below).
 
 ### The usage report's password
 
-The workflow reads one more secret, `CAD_A11Y_USAGE_PASSWORD`: the password for `/usage` (see the README's
-"Usage report" section). The password itself never leaves the GitHub runner. The workflow hashes it with
+The workflow reads one more secret, `CAD_A11Y_USAGE_PASSWORD`: the usage report's password. The password itself never leaves the GitHub runner. The workflow hashes it with
 scrypt and sends the hash, base64-encoded, as a push option
 (`-o ci.variable=CAD_A11Y_USAGE_PASSWORD_HASH_B64=...`), which sets that variable on the GitLab pipelines the
 push starts. Base64 because GitLab expands the `$name` parts of a raw hash. `scripts/docker_compose_build.sh`
@@ -84,7 +84,7 @@ This only works if GitLab lets the mirror's token set pipeline variables. Check 
 - `Settings > CI/CD > Variables > Minimum role to use pipeline variables`. GitLab's default for self-managed
   projects is Maintainer. A group Owner can switch projects that have never used pipeline variables to
   "No one allowed" (GitLab 18.4 and later), and only an Owner can change it back from that or from Owner.
-- `Settings > Access Tokens`: the `github-actions-mirror` token's role must be at least that minimum.
+- `Settings > Access Tokens`: the mirror's project access token's role must be at least that minimum.
 
 If either falls short, GitLab refuses the variable ("Insufficient permissions to set pipeline variables")
 and creates no deploy pipeline, while the GitHub push itself succeeds, so the mirror job can stay green with
@@ -131,7 +131,7 @@ git push gitlab master
 git push gitlab v0.x.y
 ```
 
-A manual push carries no usage-report hash, so the deploy it starts turns `/usage` off. To keep it on, send
+A manual push carries no usage-report hash, so the deploy it starts turns the report off. To keep it on, send
 the hash the way the workflow does. The first line asks for the password twice and stops if they differ.
 Your own GitLab role has to meet the minimum role for pipeline variables described above, and the push has to
 carry a new commit or tag: one GitLab already has starts no pipeline.
@@ -165,38 +165,18 @@ git push gitlab v0.3.0   # last known-good tag
 
 Check GitHub Actions > "Mirror to GitLab" for the failure reason. Common causes:
 
-- The project access token expired or was revoked — rotate it using the script below
-- The token stored in `GITLAB_HTTPS_TOKEN` does not match the active token on GitLab — re-run the rotation script
-- GitLab HTTPS is unreachable from GitHub Actions — check `gitlab.cs.washington.edu` status
+- The project access token expired or was revoked: rotate it (see [Rotating the mirror credentials](#rotating-the-mirror-credentials)).
+- The token stored in `GITLAB_HTTPS_TOKEN` does not match an active token on GitLab: rotate it, which creates a new token and stores it in the secret.
+- GitLab HTTPS is unreachable from GitHub Actions: check `gitlab.cs.washington.edu` status.
+- GitLab's `master` has commits GitHub's doesn't, for example after a fix pushed straight to GitLab: the mirror pushes without force, so GitLab rejects it. Don't force-push either side. Fetch GitLab's `master` and merge it, unchanged, into a branch on GitHub, then merge that branch's PR and re-run the mirror. Its push then fast-forwards GitLab. Cherry-picking the commits instead gives them new hashes, so GitLab still rejects the push.
+- The job is green but nothing deployed: GitLab refused the pipeline variable. See the pipeline-variable settings above.
 
 While the mirror is broken, maintainers can deploy manually using their own GitLab SSH access.
 
 ## Rotating the mirror credentials
 
-Use the script `scripts/replace-deploy-key.sh` to rotate the project access token automatically.
-
-**Dependencies** (install before running):
-- `jq` — `brew install jq`
-- `gh` — `brew install gh`, then `gh auth login`
-- `curl`, `ssh` — already available on macOS and Linux
-
-**Requirements before running:**
-- Your personal SSH key must be registered on your GitLab account:
-  `ssh -T git@gitlab.cs.washington.edu` should greet you by name
-- The `gh` CLI must be logged into a GitHub account with write access to `cad-accessibility/cad-a11y`
-
-```bash
-bash scripts/replace-deploy-key.sh
-```
-
-The script will:
-1. Use your personal GitLab SSH key to obtain a short-lived API token
-2. Create a new project access token called `github-actions-mirror` (expires in 1 year)
-3. Store the new token as the `GITLAB_HTTPS_TOKEN` GitHub Actions secret
-4. Revoke the old `github-actions-mirror` token on GitLab
-5. Revoke the short-lived API token
-
-It prompts for confirmation before making any changes.
+The rotation procedure and its script are in the maintainer runbook on the GitLab project's wiki, which only
+project members can read. Afterwards, re-run "Mirror to GitLab" from the Actions tab.
 
 ## GitLab CI configuration reference
 
@@ -219,7 +199,7 @@ bash scripts/verify_deploy_state.sh
 
 It is read-only and checks the things that have actually broken here before: the container is running and healthy, all five volumes exist, every data directory is writable by the container user, the app can open its database, and uploads are being stored separately from the models that ship with the app. It prints OK or FAIL per check and exits non-zero if any failed.
 
-If it reports more files in the model directory than the image ships, those are left over from before uploads were separated and are visible to every visitor. See the README section on where models are stored.
+If it reports more files in the model directory than the image ships, those are left over from before uploads were separated, or from the removed `/ingest`. `docker-compose.yml` keeps them out of the model list. See the README section on where models are stored.
 
 ## Compose configuration reference
 
@@ -251,6 +231,38 @@ For reference, what we run and why:
 | Host-specific config | `.env`, optional | Nothing host-specific is committed |
 
 The `uploads` volume and `UPLOAD_MODEL_DIR` are newer than their advice. They keep participant uploads out of the directory holding the models that ship with the app, which is what stops every upload being served to every visitor.
+
+## How many people it serves at once
+
+The app runs under [waitress](https://docs.pylonsproject.org/projects/waitress/), a production WSGI server,
+in one process with 512 threads (`SERVER_THREADS` in `app/server.py`). Pages that stay open hold threads:
+
+| Page | Threads held |
+| --- | --- |
+| A viewer tab | 1, for `/events` |
+| A study participant's page | 2, for `/events` and the study's `/stream` |
+| A study's control panel | 1, for its stream |
+
+A page keeps its threads while it is open, and until waitress sees its connection close after it closes or
+reloads. Behind Apache that can take until the next heartbeat, up to 25 seconds, when Apache's own write to the
+browser fails.
+
+`app/limits.py` caps the streams open at once: 300 `/events` streams in all and 60 from one address (`MAX_STREAMS`
+and `MAX_STREAMS_PER_CLIENT`), and 100 participant streams across the studies. Past a cap a new stream gets a 503. The pool is
+sized from those caps with 112 threads to spare, so streams alone, control panels aside, cannot fill it.
+
+If every thread is taken all the same, every other request waits until one frees: page loads, renders and `/health`. The
+container log shows waitress's `Task queue depth` warning. Docker then marks the container unhealthy, and the
+`unless-stopped` restart policy does not restart an unhealthy container, so the site stays stuck until pages
+close. A deploy made while more pages are open than there are threads can fail the same way, when they all
+reconnect to the new container at once.
+
+Renders are a separate limit: they queue behind one lock, so each waits for every render ahead of it, however
+many threads there are. A render waiting its turn holds a thread too, so a burst of renders on top of many open
+pages fills the pool sooner than the table says.
+
+To serve more pages, raise `MAX_STREAMS`; `SERVER_THREADS` and the connection limit in `SERVER_OPTIONS` follow it. Do not run more than one
+process: the render caches, the model warm-up queue and the `/events` clients all live in the one process.
 
 ## Where data lives
 
@@ -346,7 +358,7 @@ A 503 from Apache means the proxy cannot reach the app container. Work outward f
    docker compose exec app sh -c 'ls /project/data/models | wc -l; ls /project/data/uploads | wc -l'
    ```
 
-   The models directory should hold the shipped built-ins plus anything left over from before uploads were separated. `scripts/cleanup_ingest_models.py` reports the leftovers and removes them with `--apply`. See the README section on where models are stored.
+   The models directory should hold the shipped built-ins plus anything left over from before uploads were separated or from the removed `/ingest`. `docker-compose.yml` keeps those out of the model list. `scripts/cleanup_ingest_models.py` reports the leftovers and removes them with `--apply`. See the README section on where models are stored.
 
 ## Contacts
 

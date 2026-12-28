@@ -190,16 +190,10 @@ def test_an_upload_keeps_the_unit_the_person_chose(tmp_db, field, value, expecte
     assert response.get_json()["units"] == expected
 
 
-def test_an_ingested_model_keeps_its_unit(tmp_db):
-    flask_app.config["TESTING"] = True
-    with flask_app.test_client() as client:
-        response = client.post(
-            "/ingest",
-            data={"file": (io.BytesIO(_ascii_stl("Mesh")), "ingested.stl"), "units": "mm"},
-            content_type="multipart/form-data",
-        )
-    assert response.status_code == 200, response.get_data(as_text=True)
-    assert model_units.units_for(server.MODEL_DIR / response.get_json()["filename"]) == "mm"
+def test_a_model_deleted_while_it_loads_has_no_known_unit(tmp_path):
+    """Deleting does not wait for a load, so the file can be gone by the time
+    its unit is read; the render already in hand must still go through."""
+    assert model_units.units_for(tmp_path / "gone.stl") is None
 
 
 def test_an_ascii_stl_with_no_line_feed_is_left_as_it_was(tmp_path):
@@ -214,4 +208,4 @@ def test_a_render_with_no_orientation_logs_no_slice_position():
     """The view name alone is not something _get_view_basis knows, so the cut
     would be logged along Z while the picture is cut along X."""
     fields = model_units.slice_coordinate_fields({"view": "x-", "depth": 40}, [0, 0, 0, 10, 20, 30])
-    assert fields == {"cut_value": None, "cut_units": None}
+    assert fields == {"slice_value": None, "slice_units": None}

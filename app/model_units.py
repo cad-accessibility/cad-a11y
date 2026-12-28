@@ -4,7 +4,7 @@ Geometry alone cannot tell: a part 40 across could be 40 mm or 40 inches, and th
 built-ins ship the same LEGO brick twice, ten times apart. So a unit is known only
 from one of these, and is otherwise None:
 
-* A unit the person chose at upload or sent to /ingest, kept in the STL's own
+* A unit the person chose at upload, kept in the STL's own
   header (``declare_stl_units``), so it survives restarts and needs no database.
 * A STEP file: it declares its unit, and the loader (trimesh through cascadio)
   converts every STEP file to metres.
@@ -92,25 +92,28 @@ def units_for(path: Path) -> str | None:
         return "m"
     if suffix != ".stl":
         return None
-    with path.open("rb") as handle:
-        header = handle.read(_STL_HEADER)
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return None  # Deleted while it loaded.
+    header = data[:_STL_HEADER]
     declared = _DECLARED.search(header)
     if declared:
         return declared.group(1).decode()
     if header.startswith(_OPENSCAD_ASCII) or header.startswith(_OPENSCAD_BINARY):
         return "mm"
-    return _builtin_units_by_sha256().get(hashlib.sha256(path.read_bytes()).hexdigest())
+    return _builtin_units_by_sha256().get(hashlib.sha256(data).hexdigest())
 
 
 def slice_coordinate_fields(params: dict, bounds: list[float] | None) -> dict:
-    """A study row's cut_value and cut_units: where the slice was, in millimetres
+    """A study row's slice_value and slice_units: where the slice was, in millimetres
     from the origin. Worked out from the view and depth the server rendered and
     the model's extent, the same way the renderer places the cut, so it cannot
     disagree with the picture whatever the viewer reports. Blank when the
     model's unit is not known, or the view does not face along an axis."""
     from src.converter.single_view_stl import _get_view_basis
 
-    blank = {"cut_value": None, "cut_units": None}
+    blank = {"slice_value": None, "slice_units": None}
     try:
         depth = float(params.get("depth"))
     except (TypeError, ValueError):
@@ -127,7 +130,7 @@ def slice_coordinate_fields(params: dict, bounds: list[float] | None) -> dict:
     # The renderer cuts 1 - depth/100 of the way along "forward", which points at
     # the reader, so depth is measured in from the side the reader faces.
     along = 1.0 - depth / 100.0 if forward[axis] > 0 else depth / 100.0
-    return {"cut_value": round(low + along * (high - low), 2), "cut_units": "mm"}
+    return {"slice_value": round(low + along * (high - low), 2), "slice_units": "mm"}
 
 
 def bounds_mm(raw_bbox, unit: str | None) -> list[float] | None:

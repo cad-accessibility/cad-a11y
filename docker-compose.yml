@@ -8,6 +8,14 @@ services:
       # parse at all.
       dockerfile: ${DOCKERFILE:-Dockerfile}
     restart: unless-stopped
+    # One runaway request must not take the host down with it.
+    mem_limit: ${APP_MEM_LIMIT:-4g}
+    pids_limit: 1024
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     ports:
       - "${HOST_PORT:-8635}:6969"
     env_file:
@@ -19,6 +27,12 @@ services:
       # Uploads must never land in data/models: that directory is the built-in
       # set and everything in it is public to every visitor (#102).
       UPLOAD_MODEL_DIR: /project/data/uploads
+      # Anything in data/models that the image does not ship stays unlisted.
+      CAD_A11Y_SHIPPED_MODELS_ONLY: "${CAD_A11Y_SHIPPED_MODELS_ONLY:-1}"
+      # Limits on uploads; .env.example says what each does.
+      UPLOAD_RETENTION_DAYS: "${UPLOAD_RETENTION_DAYS:-30}"
+      MAX_UPLOAD_TOTAL_MB: "${MAX_UPLOAD_TOTAL_MB:-2048}"
+      MAX_UPLOAD_CLIENT_MB: "${MAX_UPLOAD_CLIENT_MB:-400}"
       # The release or commit being deployed, recorded with every study
       # session. scripts/docker_compose_build.sh sets it from the pipeline; the
       # image has no .git to ask.

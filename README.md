@@ -131,7 +131,7 @@ Where it starts by itself is one table, `TUTORIAL_ROUTES` in `static/js/tutorial
 |---|---|---|---|
 | `/viewer` | yes | yes | yes |
 | `/demo` | no | yes | no (demo storage resets on every load) |
-| `/workshop`, `?ui=simple` | no | no | no |
+| `/workshop?model=`, `?ui=simple` | no | no | no |
 | `/study` | no | no | no (it has its own onboarding) |
 
 `?tutorial=start` starts it on any path that offers it (a facilitator at a demo station, for
@@ -411,7 +411,7 @@ UPLOAD_MODEL_DIR=/some/writable/path docker compose up
 
 ### Cleaning up a server that predates the split
 
-On a deployment where uploads used to share the built-in directory, participant files accumulated there and are treated as public. To see what is affected:
+On a deployment where uploads used to share the built-in directory, participant files accumulated there. Under `docker-compose.yml` they are no longer listed, but the files are still on disk. To see what is affected:
 
 ```bash
 docker compose exec app python scripts/cleanup_ingest_models.py
@@ -419,22 +419,9 @@ docker compose exec app python scripts/cleanup_ingest_models.py
 
 That reports only. Re-run with `--apply` to delete. It never touches anything shipped in `builtin_models/`, and it warns about models that share a stem, since a stem names one model to the client.
 
-## Usage report
+## Limits on the public server
 
-`/usage` shows what the analytics database has recorded: sessions, renders, interaction events, the tutorial and uploads, as charts with a data table under each. `/usage.json` gives the same report as data, and `?workshop=exclude` leaves out workshop sessions. Neither shows session ids, workshop participants' names, uploaded file names or contacts. A value the browser sends, such as a key, an export format or a section's name, is shown only when the viewer itself sends that value or, where the viewer keeps no list of them, when at least two sessions sent it. Anything else reads "Other", and a long table keeps its largest rows and adds up the rest as "Other". A demo station does not serve it.
-
-It is off until a password is set. On the servers, the password is the GitHub Actions secret `CAD_A11Y_USAGE_PASSWORD` (Settings > Secrets and variables > Actions). To set or change it:
-
-1. Store the password in the secret, for example with `gh secret set CAD_A11Y_USAGE_PASSWORD`, which reads it without echoing it. Use a long random password, for example one from a password manager. The secret starts out holding a random placeholder that nobody knows, so the report is wired up but cannot be opened until it is replaced.
-2. Deploy as usual. On each push to `master` or a `v*` tag, the Mirror to GitLab workflow hashes the password with `python -m app.usage_report hash --stdin` and passes only the scrypt hash, base64-encoded, to the GitLab deploy pipeline as the variable `CAD_A11Y_USAGE_PASSWORD_HASH_B64`. `scripts/docker_compose_build.sh` decodes it into `CAD_A11Y_USAGE_PASSWORD_HASH`, and `docker-compose.yml` passes that into the container. A changed secret takes effect at the next deploy, or by re-running the workflow from the Actions tab.
-3. Check the server's log. It says `Usage report: on, at /usage.` when the hash is accepted, and `Usage report: off` otherwise.
-4. Open `/usage`. The browser asks for a username and password; the username is ignored.
-
-After 10 wrong passwords within a minute, `/usage` refuses every password, the right one included, with 429 until the oldest of them is a minute old.
-
-A pipeline started any other way, such as "Run pipeline" in GitLab, carries no hash, and the report it deploys is off. With no hash, or a value that is not a hash from the command above, both addresses answer 404.
-
-On your own machine, make a hash with `python -m app.usage_report hash` (it asks for the password twice, needs none of the app's dependencies, and prints only the hash), and put it in `.env` beside `docker-compose.yml`, in single quotes: `CAD_A11Y_USAGE_PASSWORD_HASH='scrypt$32768$8$1$...'`. The quotes matter: the hash contains `$`, and Compose interpolates unquoted and double-quoted values in `.env`.
+Anyone can reach the viewer, so the server bounds what one caller can cost it: upload size and total (`MAX_UPLOAD_MB`, `MAX_UPLOAD_TOTAL_MB`, `MAX_UPLOAD_FILES`), upload age (`UPLOAD_RETENTION_DAYS`, 30), request rates, open event streams, request bodies and image sizes. `.env.example` lists the settings. Under `docker-compose.yml` only the models shipped in `builtin_models/` are public; any other file in the models directory is ignored (`CAD_A11Y_SHIPPED_MODELS_ONLY`).
 
 ## License
 

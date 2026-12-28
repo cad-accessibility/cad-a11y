@@ -33,7 +33,7 @@ STUDY = dataclasses.replace(
     token_hash=tokens.hash_token(TOKEN),
     storage=None,
 )
-AXIS_COLUMNS = ["axis_mode", "cut_axis", "cut_side", "cut_percent"]
+AXIS_COLUMNS = ["axis_mode", "slice_axis", "slice_side", "slice_percent"]
 
 store: StudyStore
 
@@ -81,7 +81,7 @@ def _rows():
         conn.close()
 
 
-XYZ_CUT = {"axis_mode": "xyz", "cut_axis": "z", "cut_side": "above", "cut_percent": 40.0}
+XYZ_CUT = {"axis_mode": "xyz", "slice_axis": "z", "slice_side": "above", "slice_percent": 40.0}
 
 
 def test_a_render_row_records_the_axis_mode_and_the_cut(client):
@@ -173,8 +173,8 @@ def test_the_render_request_is_what_fills_them(client):
 
 
 @pytest.mark.parametrize("field,bad", [
-    ("axis_mode", "spin"), ("cut_axis", "w"), ("cut_side", "sideways"),
-    ("cut_percent", "40"), ("cut_percent", float("nan")), ("cut_percent", True),
+    ("axis_mode", "spin"), ("slice_axis", "w"), ("slice_side", "sideways"),
+    ("slice_percent", "40"), ("slice_percent", float("nan")), ("slice_percent", True),
 ])
 def test_values_the_viewer_cannot_send_are_left_blank(field, bad):
     """A column is only worth grouping on if it holds the values the viewer
@@ -195,10 +195,99 @@ def test_the_csv_says_whether_shift_was_held(client):
     assert shifts == [True, False, None], "a key recorded before key_shift existed must read blank"
 
 
+def _rename_back_to_cut(db_path):
+    """Give the slice columns the names they had before the slice wording."""
+    conn = sqlite3.connect(str(db_path))
+    for new, old in store_module.LEGACY_AXIS_RENDER_COLUMNS.items():
+        conn.execute(f"ALTER TABLE study_renders RENAME COLUMN {new} TO {old}")
+    conn.commit()
+    conn.close()
+
+
+def _record_xyz_render(session_id):
+    store.record_render(
+        session_id, model="part", view="z+", render_mode="Cut", layout_mode="single",
+        depth=60, zoom=0, input_source="keyboard", cache_hit=False, **XYZ_CUT,
+    )
+
+
+def test_a_database_with_the_cut_names_is_renamed_and_keeps_its_values(client):
+    session_id = _start(client)
+    _record_xyz_render(session_id)
+    store._local.__dict__.clear()
+    _rename_back_to_cut(store.db_path)
+
+    store.init_db()
+
+    (row,) = _rows()
+    assert {k: row[k] for k in AXIS_COLUMNS} == XYZ_CUT
+
+
+def test_a_closed_study_never_renamed_still_exports_its_slice_values(client, study_env):
+    """A closed study's database opens read-only, so _migrate never renames it.
+    The export reads the old names there instead of leaving the columns blank."""
+    session_id = _start(client)
+    _record_xyz_render(session_id)
+    _end(client, session_id)
+    store._local.__dict__.clear()
+    _rename_back_to_cut(store.db_path)
+
+    closed = StudyStore(store.db_path, study_env / "logs", read_only=True)
+    try:
+        renders = [r for r in closed.export_long_rows(session_id) if r["event_type"] == "render"]
+    finally:
+        closed._local.__dict__.clear()
+    assert renders, "nothing exported"
+    for row in renders:
+        assert {k: row[k] for k in AXIS_COLUMNS} == XYZ_CUT
+
+
+def _add_cut_columns_beside_the_slice_ones(db_path):
+    """A database with both names: the values under cut_*, the slice_* ones blank."""
+    conn = sqlite3.connect(str(db_path))
+    for new, old in store_module.LEGACY_AXIS_RENDER_COLUMNS.items():
+        kind = dict(store_module.AXIS_RENDER_COLUMNS)[new]
+        conn.execute(f"ALTER TABLE study_renders ADD COLUMN {old} {kind}")
+        conn.execute(f"UPDATE study_renders SET {old} = {new}, {new} = NULL")
+    conn.commit()
+    conn.close()
+
+
+def test_a_database_with_both_names_exports_the_old_values(client, study_env):
+    """Read-only, it is never migrated, so the export falls back to cut_* where
+    slice_* is blank."""
+    session_id = _start(client)
+    _record_xyz_render(session_id)
+    _end(client, session_id)
+    store._local.__dict__.clear()
+    _add_cut_columns_beside_the_slice_ones(store.db_path)
+
+    closed = StudyStore(store.db_path, study_env / "logs", read_only=True)
+    try:
+        renders = [r for r in closed.export_long_rows(session_id) if r["event_type"] == "render"]
+    finally:
+        closed._local.__dict__.clear()
+    assert renders, "nothing exported"
+    for row in renders:
+        assert {k: row[k] for k in AXIS_COLUMNS} == XYZ_CUT
+
+
+def test_a_database_with_both_names_gets_the_old_values_copied_in(client):
+    session_id = _start(client)
+    _record_xyz_render(session_id)
+    store._local.__dict__.clear()
+    _add_cut_columns_beside_the_slice_ones(store.db_path)
+
+    store.init_db()
+
+    (row,) = _rows()
+    assert {k: row[k] for k in AXIS_COLUMNS} == XYZ_CUT
+
+
 # Where the slice was in millimetres from the model's origin (#264), for a model
 # whose unit is known (#234). The server works it out from the cut the viewer
 # reported and the model it rendered, so a value the viewer sends is ignored.
-SLICE_COLUMNS = ["cut_value", "cut_units"]
+SLICE_COLUMNS = ["slice_value", "slice_units"]
 
 
 def _slice_rows():
@@ -233,16 +322,16 @@ def test_the_server_records_where_the_slice_was_in_millimetres(client):
     40% up from the bottom: 38 mm."""
     session_id = _start(client)
     _render_in_session(client, session_id, "tutorial_mug", orientation=FROM_ABOVE,
-                       **XYZ_CUT, cut_value=999.0, cut_units="mm")
+                       **XYZ_CUT, slice_value=999.0, slice_units="mm")
     assert _slice_rows()[-1] == pytest.approx((38.0, "mm"))
 
 
 def test_the_millimetres_follow_what_was_drawn_not_what_the_viewer_says(client):
-    """cut_axis and cut_percent are the viewer's word; the coordinate comes from
+    """slice_axis and slice_percent are the viewer's word; the coordinate comes from
     the view and depth the server rendered, so they cannot contradict the picture."""
     session_id = _start(client)
     _render_in_session(client, session_id, "tutorial_mug", orientation=FROM_ABOVE,
-                       **{**XYZ_CUT, "cut_axis": "x", "cut_percent": 100.0})
+                       **{**XYZ_CUT, "slice_axis": "x", "slice_percent": 100.0})
     assert _slice_rows()[-1] == pytest.approx((38.0, "mm"))
 
 
@@ -251,7 +340,7 @@ def test_a_cut_on_an_axis_whose_low_end_is_negative_counts_from_there(client):
     along X from its low end: -21.8 mm. Rendered twice, so the second row comes
     from the cache."""
     session_id = _start(client)
-    cut = {**XYZ_CUT, "cut_axis": "x", "cut_side": "right", "cut_percent": 25.0}
+    cut = {**XYZ_CUT, "slice_axis": "x", "slice_side": "right", "slice_percent": 25.0}
     _render_in_session(client, session_id, "tutorial_mug", orientation=FROM_PLUS_X, **{**cut, "depth": 75})
     _render_in_session(client, session_id, "tutorial_mug", orientation=FROM_PLUS_X, **{**cut, "depth": 75})
     rows = _slice_rows()[-2:]
@@ -260,7 +349,7 @@ def test_a_cut_on_an_axis_whose_low_end_is_negative_counts_from_there(client):
 
 def test_a_model_with_no_known_unit_leaves_them_blank(client):
     session_id = _start(client)
-    _render_in_session(client, session_id, "cane_tip_fitted", **XYZ_CUT, cut_value=999.0, cut_units="mm")
+    _render_in_session(client, session_id, "cane_tip_fitted", **XYZ_CUT, slice_value=999.0, slice_units="mm")
     assert _slice_rows()[-1] == (None, None)
 
 
@@ -269,20 +358,20 @@ def test_the_long_csv_carries_the_millimetres_after_every_older_column(client):
     store.record_render(
         session_id, model="part", view="z+", render_mode="Cut", layout_mode="single",
         depth=60, zoom=0, input_source="keyboard", cache_hit=False, **XYZ_CUT,
-        cut_value=-12.5, cut_units="mm",
+        slice_value=-12.5, slice_units="mm",
     )
     _end(client, session_id)
     assert list(store_module.LONG_EXPORT_COLUMNS[-2:]) == SLICE_COLUMNS
     (row,) = [r for r in store.export_long_rows(session_id) if r["event_type"] == "render"]
-    assert (row["cut_value"], row["cut_units"]) == (-12.5, "mm")
+    assert (row["slice_value"], row["slice_units"]) == (-12.5, "mm")
 
 
 def test_a_database_from_before_the_millimetres_gains_them(tmp_path):
     legacy = tmp_path / "legacy.db"
     StudyStore(legacy, tmp_path / "logs").init_db()
     conn = sqlite3.connect(str(legacy))
-    conn.execute("ALTER TABLE study_renders DROP COLUMN cut_units")
-    conn.execute("ALTER TABLE study_renders DROP COLUMN cut_value")
+    conn.execute("ALTER TABLE study_renders DROP COLUMN slice_units")
+    conn.execute("ALTER TABLE study_renders DROP COLUMN slice_value")
     conn.commit()
     conn.close()
     reopened = StudyStore(legacy, tmp_path / "logs")
@@ -296,6 +385,6 @@ def test_a_database_from_before_the_millimetres_gains_them(tmp_path):
     assert set(SLICE_COLUMNS) <= columns
 
 
-@pytest.mark.parametrize("field,bad", [("cut_value", "12"), ("cut_value", float("inf")), ("cut_units", "in")])
+@pytest.mark.parametrize("field,bad", [("slice_value", "12"), ("slice_value", float("inf")), ("slice_units", "in")])
 def test_millimetre_values_the_server_cannot_produce_are_left_blank(field, bad):
-    assert engine._slice_coordinate_fields({"cut_value": 1.5, "cut_units": "mm", field: bad})[field] is None
+    assert engine._slice_coordinate_fields({"slice_value": 1.5, "slice_units": "mm", field: bad})[field] is None

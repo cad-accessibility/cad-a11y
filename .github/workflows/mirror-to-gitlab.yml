@@ -6,6 +6,9 @@ on:
     tags: ['v*']
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   mirror:
     runs-on: ubuntu-latest
@@ -14,6 +17,8 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          # The job only pushes to GitLab, so GitHub's token isn't kept in .git/config.
+          persist-credentials: false
 
       - name: Push to GitLab
         env:
@@ -21,6 +26,9 @@ jobs:
           # as a variable on the deploy pipelines this push starts; see
           # scripts/docker_compose_build.sh. Unset, the report stays off.
           USAGE_PASSWORD: ${{ secrets.CAD_A11Y_USAGE_PASSWORD }}
+          # Passed through the environment so the token isn't written into this
+          # step's script, and pushed to by URL so it isn't saved as a git remote.
+          GITLAB_HTTPS_TOKEN: ${{ secrets.GITLAB_HTTPS_TOKEN }}
         run: |
           push_options=()
           if [ -n "$USAGE_PASSWORD" ]; then
@@ -30,8 +38,8 @@ jobs:
             echo "::add-mask::$usage_hash_b64"
             push_options=(-o "ci.variable=CAD_A11Y_USAGE_PASSWORD_HASH_B64=$usage_hash_b64")
           fi
-          git remote add gitlab "https://oauth2:${{ secrets.GITLAB_HTTPS_TOKEN }}@gitlab.cs.washington.edu/make4all/cad-a11y.git"
-          git push "${push_options[@]}" gitlab HEAD:master --follow-tags
+          gitlab_url="https://oauth2:${GITLAB_HTTPS_TOKEN}@gitlab.cs.washington.edu/make4all/cad-a11y.git"
+          git push "${push_options[@]}" "$gitlab_url" HEAD:master --follow-tags
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            git push "${push_options[@]}" gitlab "$GITHUB_REF"
+            git push "${push_options[@]}" "$gitlab_url" "$GITHUB_REF"
           fi

@@ -75,7 +75,7 @@ starting.
    whether the participant hears and feels where the slice is in millimetres from
    the origin ("Depth 40%, 38mm") on models whose unit is known. A study that
    started without it should set it to `False`, so every session gets the same.
-   The study's data records the millimetres either way, in `cut_value`.
+   The study's data records the millimetres either way, in `slice_value`.
 5. Write the steps and tasks (below). Run the tests: `tests/test_studies_definitions.py`
    checks every definition, and says what is wrong with one.
 6. Try it locally:

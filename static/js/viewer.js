@@ -1007,8 +1007,8 @@ function setOrientationFromView(viewToken) {
 // basis for whatever view is currently selected, zoom back out to 0, and
 // bring the slice plane back to the middle (50%) of every axis, in both axis
 // modes -- otherwise a rotated, zoomed-in, or deeply-sliced view came back
-// centred on itself rather than on the object. Does not touch which named view is selected, or
-// send anything to the server itself -- callers still own
+// centred on itself rather than on the object. Does not touch which named
+// view is selected, or send anything to the server itself -- callers still own
 // clearCameraCenterState(), setting currentMoveCamera = "reset", and the
 // single sendStateToServer() call, same as before.
 function resetOrientationZoomAndDepth() {
@@ -1255,11 +1255,6 @@ viewerState.sliceExtent = null;
 // Whether the distance is given at all. Only a study turns it off (slice_distance
 // in its viewer_defaults), so its sessions hear the same thing before and after a release.
 viewerState.showSliceDistance = true;
-
-/** The model axis the current view slices along: 'x', 'y' or 'z'. */
-function currentCutAxis() {
-    return activeSliceAxis().axis;
-}
 
 function currentBasis() {
     return {
@@ -3481,6 +3476,8 @@ function applyServerState(data) {
         // every reconnect attempt (normal behavior), which would block all renders.
         // Connection state is managed exclusively by the health poll below.
         console.warn('SSE connection error — will reconnect automatically.');
+        // A refusal, such as the server's stream limit, closes the source for good.
+        if (evtSource.readyState === EventSource.CLOSED) setTimeout(connectSSE, 30000);
     };
 })();
 
@@ -4007,12 +4004,12 @@ function moveObjectQuietly(direction) {
  * (percent from its lowest coordinate, the same from either side). Sent with
  * every render too, so the render rows and the CSV carry it. */
 function axisLogFields() {
-    const axis = currentCutAxis();
+    const axis = activeSliceAxis().axis;
     return {
         axis_mode: viewerState.axisMode,
-        cut_axis: axis,
-        cut_side: VIEW_SIDES_BRAILLE[viewerState.currentView] || null,
-        cut_percent: Math.round(viewerState.slicePlanes[axis] * 10000) / 100,
+        slice_axis: axis,
+        slice_side: VIEW_SIDES_BRAILLE[viewerState.currentView] || null,
+        slice_percent: Math.round(viewerState.slicePlanes[axis] * 10000) / 100,
     };
 }
 
@@ -4528,6 +4525,20 @@ document.addEventListener('keydown', function(e) {
         e.preventDefault();
         announceWrongModeKey(normalizedKey, keyMode);
         return;
+    }
+
+    // A turn is logged here, where it is made, so held-key repeats, Ctrl
+    // shortcuts, switched-off letters and XYZ mode never reach the log and a
+    // turn made with Caps Lock on still counts. The usage report's strategy
+    // chart counts these.
+    if (AXIS_MODE_KEYS.turn.includes(normalizedKey) && typeof window.cadTrackEvent === 'function') {
+        window.cadTrackEvent('keyboard_shortcut', {
+            key: normalizedKey,
+            ctrl: false,
+            alt: false,
+            shift: Boolean(e.shiftKey),
+            active_element_id: document.activeElement?.id || null,
+        });
     }
 
     switch(normalizedKey) {
