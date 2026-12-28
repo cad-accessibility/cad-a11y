@@ -273,47 +273,133 @@ def test_the_shortcuts_list_has_q_beside_m():
 # --- Answering the render --------------------------------------------------------------------------
 
 
-def test_only_the_current_render_of_a_ruler_that_is_still_on_is_used():
-    note = _function("noteRuler")
-    assert "if (!current || !viewerState.showRuler || !data.ruler) return;" in note
-    assert "rememberSliceExtent(data);\n            noteRuler(data, attemptSerial === renderStateSerial);" in _js()
+# The viewer's whole ruler section, run as it is with the page around it stubbed:
+# press(), a render answering, a dialog, and a clock moved by hand.
+PAGE = """
+const said = []; let dialog = false, timer = null, onClose = null;
+const viewerState = {units: 'mm'}, settingsRulerCheckbox = {checked: false};
+let renderStateSerial = 0, serverConnected = true, model = 'mug';
+let lastAnnouncedParameterKey = null, lastAnnouncementFirstLine = '';
+const document = {querySelector: () => dialog ? {} : null, addEventListener: (_, f) => { onClose = f; }};
+const setTimeout = (f) => { timer = f; return 1; }, clearTimeout = () => { timer = null; };
+const shownModel = () => model, unitsRadios = () => [], persistSetting = () => {}, SETTINGS_UNITS_KEY = '';
+const refreshDepthControls = () => {}, refreshStatusBar = () => {};
+const sendStateToServer = () => { renderStateSerial += 1; };
+const emit = (how) => (message, options) => {
+    said.push([how, message, (options && options.braille) || null]);
+    lastAnnouncedParameterKey = null; lastAnnouncementFirstLine = message;
+};
+const announce = emit('polite'), announceAlert = emit('alert');
+const settle = () => { const f = timer; timer = null; if (f) f(); };
+const close = () => { dialog = false; onClose(); };
+const mm = (v, corner = 'bottom left') => ({status: 'shown', value_text: v, unit: 'mm', corner, covers_model: false});
+const inch = (v, corner = 'bottom left') => ({...mm(v, corner), unit: 'in'});
+const answer = (ruler, serial = renderStateSerial) => noteRuler({model, ruler}, serial);
+viewerState.showRuler = false;
+"""
 
 
-def test_the_ruler_is_kept_with_its_model_so_dot_never_reads_another_models():
-    note = _function("noteRuler")
-    assert "viewerState.lastRuler = { model: data.model, ruler: data.ruler };" in note
-    assert "viewerState.lastRuler.model === shownModel()" in _function("currentRuler")
+def _play(steps: str):
+    js = _js()
+    section = js[js.index("const RULER_SETTLE_MS"):js.index("/** The name of the model on display")]
+    return _run(f"{PAGE}\n{section}\n{steps}", "said")
+
+
+@needs_node
+def test_on_says_the_value_once_the_render_answers_and_off_says_so_at_once():
+    assert _play("toggleScaleRuler(); answer(mm('10')); settle(); toggleScaleRuler();") == [
+        ["alert", "Ruler on, 10 millimetres, bottom left.", ["Ruler 10mm", "bottom left"]],
+        ["alert", "Ruler off.", None],
+    ]
+
+
+@needs_node
+def test_a_render_that_is_not_the_newest_says_nothing():
+    assert _play("toggleScaleRuler(); sendStateToServer(); answer(mm('10'), 1);") == []
+    assert _play("toggleScaleRuler(); const s = renderStateSerial; toggleScaleRuler(); said.length = 0; answer(mm('10'), s);") == []
+
+
+@needs_node
+@pytest.mark.parametrize("waiting", [
+    "sendStateToServer();", "model = 'cube';",
+    "serverConnected = false; sendStateToServer(); serverConnected = true;",
+])
+def test_an_old_ruler_is_never_read_as_the_current_one(waiting):
+    """"." while a zoom is still rendering, after another model is chosen, or after a
+    zoom made while the server was down: the last ruler belongs to another frame."""
+    on = "toggleScaleRuler(); answer(mm('50'));"
+    assert _play(f"{on} said.length = 0; said.push(currentRuler().value_text);") == ["50"]
+    assert _play(f"{on} said.length = 0; {waiting} said.push(currentRuler());") == [None]
+
+
+@needs_node
+def test_where_am_i_reads_the_ruler_only_through_that_check():
     where = _function("announceWhereAmI")
-    assert "currentRuler()" in where
-    assert "clearRulerChange();" in where, "'.' says the ruler itself, so no change message follows it"
+    assert "const ruler = currentRuler();" in where and "lastRuler" not in where
 
 
-def test_a_ruler_message_waits_for_a_dialog_and_for_the_server():
-    say = _function("sayRuler")
-    assert "document.querySelector('dialog[open]')" in say
-    assert "rulerWaiting = send;" in say
-    js = _code_only(_js())
-    assert "document.addEventListener('close'," in js
-    assert "Ruler on. It is drawn when the server answers." in _function("sayRulerWaitsForServer")
-    assert "sayRulerWaitsForServer();" in _js()[_js().index("console.warn('Render request failed:'"):][:300]
-    toggle = _function("toggleScaleRuler")
-    assert "if (serverConnected === false) sayRulerWaitsForServer();" in toggle
+@needs_node
+def test_a_burst_of_renders_says_one_change_politely_and_keeps_the_zoom():
+    got = _play("""
+        toggleScaleRuler(); answer(mm('50')); said.length = 0;
+        lastAnnouncementFirstLine = '40%'; lastAnnouncedParameterKey = 'zoom';
+        for (const v of ['40', '40', '30']) { sendStateToServer(); answer(mm(v)); }
+        settle(); said.push(lastAnnouncedParameterKey);
+    """)
+    assert got == [["polite", "Ruler: 30 millimetres.", ["40%, Ruler 30mm"]], "zoom"]
 
 
-def test_on_and_off_are_alerts_and_later_changes_are_polite_and_keep_the_repeat_phrasing():
-    say = _function("sayRuler")
-    assert "alert ? announceAlert : announce" in say or "announceAlert(speech" in say
-    assert "lastAnnouncedParameterKey = key;" in say
-    assert "lastAnnouncementFirstLine = first;" in say
-    assert "lastAnnouncementFirstLine =" in _function("emitAnnouncement")
-    toggle = _function("toggleScaleRuler")
-    assert "'Ruler off.'" in toggle and "clearRulerChange();" in toggle
+@needs_node
+def test_a_change_is_not_said_from_a_frame_that_a_newer_one_is_replacing():
+    assert _play("""
+        toggleScaleRuler(); answer(mm('50')); said.length = 0;
+        sendStateToServer(); answer(mm('40')); sendStateToServer(); settle();
+        said.push('later'); answer(mm('30')); settle();
+    """) == ["later", ["polite", "Ruler: 30 millimetres.", ["Ruler 30mm"]]]
 
 
-def test_one_timer_is_reset_on_each_render_and_off_cancels_it():
-    note = _function("noteRuler")
-    assert "clearTimeout(rulerSettleTimer);" in note and "setTimeout(sayRulerChange, RULER_SETTLE_MS)" in note
-    assert "clearTimeout(rulerSettleTimer);" in _function("clearRulerChange")
+@needs_node
+def test_on_and_a_unit_chosen_in_one_visit_to_settings_is_one_whole_message():
+    assert _play("""
+        dialog = true; toggleScaleRuler(); answer(mm('50')); settle();
+        setUnits('in'); answer(inch('2')); settle(); close();
+    """) == [["alert", "Ruler on, 2 inches, bottom left.", ["Ruler 2in", "bottom left"]]]
+
+
+@needs_node
+def test_a_unit_changed_and_changed_back_in_settings_says_nothing():
+    assert _play("""
+        toggleScaleRuler(); answer(mm('50')); said.length = 0;
+        dialog = true; setUnits('in'); answer(inch('2')); settle();
+        setUnits('mm'); answer(mm('50')); settle(); close();
+    """) == []
+
+
+@needs_node
+def test_off_from_settings_is_said_when_it_closes_and_once():
+    assert _play("""
+        toggleScaleRuler(); answer(mm('50')); said.length = 0;
+        dialog = true; toggleScaleRuler(); close(); dialog = true; close();
+    """) == [["alert", "Ruler off.", None]]
+
+
+@needs_node
+def test_with_no_server_to_draw_it_on_says_so_once_and_the_value_follows():
+    assert _play("""
+        serverConnected = false; toggleScaleRuler(); sayRulerWaitsForServer();
+        serverConnected = true; sendStateToServer(); answer(mm('10'));
+    """) == [
+        ["alert", "Ruler on. It is drawn when the server answers.", None],
+        ["alert", "Ruler on, 10 millimetres, bottom left.", ["Ruler 10mm", "bottom left"]],
+    ]
+
+
+def test_every_render_and_failure_reaches_the_ruler():
+    js = _js()
+    send = _function("sendStateToServer")
+    assert 0 < send.index("renderStateSerial += 1;") < send.index("if (serverConnected === false) {")
+    assert "rememberSliceExtent(data);\n            noteRuler(data, attemptSerial);" in js
+    assert "sayRulerWaitsForServer();" in js[js.index("console.warn('Render request failed:'"):][:300]
 
 
 def test_the_tutorial_names_q():

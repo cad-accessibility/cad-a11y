@@ -313,6 +313,10 @@ async function sendStateToServer() {
             previewRequestTimer = null;
         }
 
+        // Counted even when nothing is sent, so a frame drawn before a change made
+        // offline is never taken for the current one.
+        renderStateSerial += 1;
+
         // When the polling loop has already confirmed the server is down,
         // skip active render requests until we detect a reconnection.
         if (serverConnected === false) {
@@ -320,7 +324,6 @@ async function sendStateToServer() {
         }
 
         // Coalesce rather than stack up work the server cannot skip.
-        renderStateSerial += 1;
         if (renderRequestInFlight) {
             renderResendPending = true;
             return;
@@ -470,7 +473,7 @@ async function sendStateToServer() {
                 updateBoundingBox(data.bbox);
             }
             rememberSliceExtent(data);
-            noteRuler(data, attemptSerial === renderStateSerial);
+            noteRuler(data, attemptSerial);
             // Where the model's origin is on this frame, which "," and "." read.
             if (data.image_base64) setOriginDisplay(data.origin_display);
             if (data.model_list) {
@@ -1550,7 +1553,8 @@ function announceWhereAmI(emit = announceAlert) {
         const phrase = rulerStatusPhrase(ruler);
         speech.push(phrase.speech);
         braille.push(...phrase.braille);
-        clearRulerChange();
+        clearTimeout(rulerSettleTimer);
+        viewerState.rulerOwed = null;
         viewerState.rulerSaid = ruler;
     }
     const render = renderModeLabel();
@@ -1645,12 +1649,13 @@ const RULER_NOT_DRAWN = {
     },
 };
 let rulerSettleTimer = null;
-// A message held back while a dialog is open, or until the server first answers.
-let rulerWaiting = null;
-viewerState.rulerOnPending = false;
-viewerState.rulerOfflineSaid = false;
-// The last ruler this window was told, with the model it was drawn for, and the
-// last one said aloud.
+// What is still to be said: 'on' until the value has been, 'off', or null. The words
+// are chosen when they are spoken, so a message held back never goes out of date.
+viewerState.rulerOwed = null;
+// 'owed' then 'said': turning it on found no server to draw it.
+viewerState.rulerNoServer = null;
+// The last ruler this window was told, with the model and the render it belongs to,
+// and the last one said aloud.
 viewerState.lastRuler = null;
 viewerState.rulerSaid = null;
 
@@ -1725,70 +1730,67 @@ function rulerBrailleLines(first, tail) {
     return joined.length <= 20 ? [joined] : [first, tail];
 }
 
-/** The last ruler the server drew for the model on show; never another model's. */
+/** The ruler of the newest render, or null while one is on its way, after another
+ * model is chosen, or after a change the server never saw. */
 function currentRuler() {
-    return viewerState.lastRuler && viewerState.lastRuler.model === shownModel() ? viewerState.lastRuler.ruler : null;
+    const last = viewerState.lastRuler;
+    return last && last.model === shownModel() && last.serial === renderStateSerial ? last.ruler : null;
 }
 
-/** Say a ruler message, now or when the dialog open over the page has closed. On
- * and Off interrupt; a change waits its turn, and leaves the zoom and depth
- * repeat phrasing as it found it. */
-function sayRuler(speech, braille, alert) {
-    const send = () => {
-        if (alert) {
-            announceAlert(speech, { braille });
-            return;
-        }
-        const key = lastAnnouncedParameterKey;
-        const first = lastAnnouncementFirstLine;
-        announce(speech, { braille });
-        lastAnnouncedParameterKey = key;
-        lastAnnouncementFirstLine = first;
-    };
-    if (document.querySelector('dialog[open]')) {
-        rulerWaiting = send;
+/** Say what the ruler still owes, if anything. With a dialog open it waits, and
+ * the dialog closing calls this again. On and Off interrupt; a change waits its
+ * turn, and leaves the zoom and depth repeat phrasing as it found it. */
+function speakRuler() {
+    clearTimeout(rulerSettleTimer);
+    if (document.querySelector('dialog[open]')) return;
+    const owed = viewerState.rulerOwed;
+    if (!viewerState.showRuler) {
+        viewerState.rulerOwed = null;
+        if (owed) announceAlert('Ruler off.');
         return;
     }
-    send();
-}
-
-function clearRulerChange() {
-    clearTimeout(rulerSettleTimer);
-    rulerSettleTimer = null;
-    rulerWaiting = null;
-}
-
-function sayRulerChange() {
-    rulerSettleTimer = null;
     const now = currentRuler();
-    if (!viewerState.showRuler || !now) return;
+    if (!now) {
+        if (viewerState.rulerNoServer !== 'owed') return;
+        viewerState.rulerNoServer = 'said';
+        announceAlert('Ruler on. It is drawn when the server answers.');
+        return;
+    }
     const change = rulerChange(viewerState.rulerSaid, now);
+    viewerState.rulerOwed = null;
     viewerState.rulerSaid = now;
-    if (change) sayRuler(change.speech, rulerBrailleLines(lastAnnouncementFirstLine, change.braille), false);
+    if (owed) {
+        const on = rulerOnMessage(now);
+        announceAlert(on.speech, { braille: on.braille });
+    } else if (change) {
+        const key = lastAnnouncedParameterKey;
+        const first = lastAnnouncementFirstLine;
+        announce(change.speech, { braille: rulerBrailleLines(first, change.braille) });
+        lastAnnouncedParameterKey = key;
+        lastAnnouncementFirstLine = first;
+    }
 }
 
 /** A render has answered. Used only when it is the newest one sent and the ruler
  * is still on: a frame that was already stale, or asked for before the ruler was
  * turned off, must not speak. */
-function noteRuler(data, current) {
-    if (!current || !viewerState.showRuler || !data.ruler) return;
-    viewerState.lastRuler = { model: data.model, ruler: data.ruler };
-    if (viewerState.rulerOnPending) {
-        viewerState.rulerOnPending = false;
-        viewerState.rulerSaid = data.ruler;
-        const on = rulerOnMessage(data.ruler);
-        sayRuler(on.speech, on.braille, true);
+function noteRuler(data, serial) {
+    if (serial !== renderStateSerial || !viewerState.showRuler || !data.ruler) return;
+    viewerState.lastRuler = { model: data.model, serial, ruler: data.ruler };
+    viewerState.rulerNoServer = null;
+    if (viewerState.rulerOwed) {
+        speakRuler();
         return;
     }
     clearTimeout(rulerSettleTimer);
-    rulerSettleTimer = setTimeout(sayRulerChange, RULER_SETTLE_MS);
+    rulerSettleTimer = setTimeout(speakRuler, RULER_SETTLE_MS);
 }
 
 /** Turning it on with no server to answer, or a render that failed. */
 function sayRulerWaitsForServer() {
-    if (!viewerState.showRuler || !viewerState.rulerOnPending || viewerState.rulerOfflineSaid) return;
-    viewerState.rulerOfflineSaid = true;
-    sayRuler('Ruler on. It is drawn when the server answers.', null, true);
+    if (viewerState.rulerOwed !== 'on' || viewerState.rulerNoServer) return;
+    viewerState.rulerNoServer = 'owed';
+    speakRuler();
 }
 
 /** "Q": the scale ruler, on or off. Off says so at once; on says its value and
@@ -1797,17 +1799,12 @@ function toggleScaleRuler() {
     const on = !viewerState.showRuler;
     viewerState.showRuler = on;
     if (settingsRulerCheckbox) settingsRulerCheckbox.checked = on;
-    clearRulerChange();
+    viewerState.lastRuler = null;
     viewerState.rulerSaid = null;
-    viewerState.rulerOnPending = on;
-    viewerState.rulerOfflineSaid = false;
-    if (!on) {
-        viewerState.lastRuler = null;
-        sayRuler('Ruler off.', null, true);
-        sendStateToServer();
-        return;
-    }
-    if (serverConnected === false) sayRulerWaitsForServer();
+    viewerState.rulerNoServer = null;
+    viewerState.rulerOwed = on ? 'on' : 'off';
+    if (!on) speakRuler();
+    else if (serverConnected === false) sayRulerWaitsForServer();
     sendStateToServer();
 }
 
@@ -1821,13 +1818,8 @@ function setUnits(units) {
     if (viewerState.showRuler) sendStateToServer();
 }
 
-// A dialog has closed: say what a ruler change was holding back while it was open.
-document.addEventListener('close', () => {
-    if (!rulerWaiting || document.querySelector('dialog[open]')) return;
-    const send = rulerWaiting;
-    rulerWaiting = null;
-    send();
-}, true);
+// A dialog has closed: say what the ruler was holding back while it was open.
+document.addEventListener('close', speakRuler, true);
 
 /** The name of the model on display, for "." and the status bar: the study's
  * neutral label in study mode, the model list's wording when the list has this
